@@ -1,4 +1,5 @@
--- Plays the full loop in Studio through the same prompts and requests a player uses.
+-- Plays the game in Studio through the same prompts and requests a player uses. Two parts, run side by
+-- side by run-playtest.ps1: "loop" is one whole rebirth, "extras" is everything around it.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -7,6 +8,7 @@ local firstLevels = Config.heatForLevel(0, 5) / Config.BASE_HEAT
 local realRunTips, realRunCustomers = Config.fullRun(0)
 require(ReplicatedStorage.FastForward)(Config)
 
+local part = workspace:GetAttribute("PlaytestPart")
 local failures = 0
 local function check(name, ok, detail)
 	if not ok then
@@ -34,10 +36,10 @@ local function shot(name, settle)
 end
 
 -- Rules that need many spins, tested directly ---------------------------------------------------
-do
+if part == "loop" then
 	local Spins = require(ServerScriptService.Server.Spins)
 	local function blank()
-		return { Buddies = {}, Aromas = {}, Equipped = {}, Aroma = "", Pity = {}, Perks = { LuckyFork = 0, FourthBuddy = 0 } }
+		return { Buddies = {}, Aromas = {}, Equipped = {}, Aroma = "", Pity = {}, Found = {}, Secrets = {}, Perks = { LuckyFork = 0, FourthBuddy = 0 } }
 	end
 	local save, dry, worst, counts, total = blank(), 0, 0, table.create(6, 0), 60000
 	for _ = 1, total do
@@ -88,6 +90,9 @@ do
 	check("daily: once a day", not (Config.dailyState({ Daily = { Day = 100, Streak = 3 } }, 100)))
 	local quick = { Perks = { QuickService = 0 } }
 	check("rush speeds up, then holds at the maximum", Config.serveSeconds(quick, 20) < Config.serveSeconds(quick, 1) and near(Config.serveSeconds(quick, 500) * Config.RUSH_MAX_SPEED, Config.SERVE_SECONDS))
+	check("book: merging finds plain, Golden and Burnt", Config.bookCount(save) == 3 and near(Config.bookBoost(save), 1.06), Config.bookCount(save))
+	check("surge grows with waiting cooks", near(Config.surgeMult(0), 2) and near(Config.surgeMult(1), 2) and near(Config.surgeMult(8), 2.7))
+	check("two friends are +20%", near(Config.friendBoost(2), 1.2))
 	check("Golden is worth double", near(Config.itemValue("Buddy", "1-2-2"), 0.4))
 end
 
@@ -102,7 +107,7 @@ local report = Instance.new("RemoteEvent")
 report.Name = "PlaytestReport"
 report.Parent = ReplicatedStorage
 report.OnServerEvent:Connect(function(_, what, value)
-	player:SetAttribute(({ music = "TestMusic", steps = "TestSteps", sounds = "TestSounds", heard = "TestHeard", prompt = "TestPrompt", moment = "TestMoment", dot = "TestDot" })[what], value)
+	player:SetAttribute(({ music = "TestMusic", steps = "TestSteps", sounds = "TestSounds", heard = "TestHeard", prompt = "TestPrompt", moment = "TestMoment", dot = "TestDot", phone = "TestPhone" })[what], value)
 end)
 local function tell(...)
 	command:FireClient(player, ...)
@@ -122,6 +127,96 @@ end
 check("save loads", waitFor(20, function() return get("Level") ~= nil and player.Character ~= nil end))
 check("player gets their own kitchen", waitFor(3, function() return get("Kitchen") ~= nil end), get("Kitchen"))
 local mine = get("Kitchen")
+local function finish()
+	print("[PLAYTEST] DONE failures=" .. failures)
+	task.wait(1)
+	game:GetService("StudioTestService"):EndTest(failures)
+end
+
+if part == "extras" then
+	check("friend lookup answers", (pcall(player.IsFriendsWithAsync, player, 1)))
+	task.wait(3.5)
+	tell("phone", true)
+	check("phone buttons stay clear of the thumbstick", waitFor(4, function() return get("TestPhone") ~= nil end) and tonumber(get("TestPhone"):match("^%d+")) < 160 and tonumber(get("TestPhone"):match("%d+$")) < 160, get("TestPhone"))
+	shot("phone")
+	tell("phone", false)
+	-- Levels slow enough that the moments all fit in.
+	Config.LEVEL_GROWTH = 3
+	Config.SECRET_CHANCE = 1
+	move(atMicrowave(mine))
+	tell("prompt", tostring(mine))
+	check("waiting", waitFor(3, function() return get("Waiting") end))
+	local calm = get("HeatRate")
+	workspace:SetAttribute("NextSurgeAt", workspace:GetServerTimeNow())
+	check("Power Surge doubles Heat", waitFor(2, function() return near(get("HeatRate"), calm * 2) end), get("HeatRate"))
+	shot("surge")
+	workspace:SetAttribute("SurgeEndsAt", workspace:GetServerTimeNow())
+	check("Power Surge ends and the next is booked", waitFor(2, function() return near(get("HeatRate"), calm) end) and workspace:GetAttribute("NextSurgeAt") - workspace:GetServerTimeNow() > Config.SURGE_EVERY - 5)
+	for _, kind in Config.MomentKinds do
+		Config.MomentKinds = { kind } -- ask for each in turn
+		player:SetAttribute("TestMoment", nil)
+		tell("moment", kind)
+		check(kind .. " while waiting pays Heat", waitFor(16, function() return get("TestMoment") ~= nil end) and tonumber(get("TestMoment"):match("%d+$")) > 0, get("TestMoment"))
+	end
+	Config.LEVEL_GROWTH = 1
+	local station = workspace.Diner.Stations[tostring(mine)]
+	check("max level can serve a secret dinner", waitFor(30, function() return (station:GetAttribute("Secret") or 0) > 0 end), Config.Secrets[station:GetAttribute("Secret")])
+	check("a secret dinner pays a Fork", get("Forks") == 1, get("Forks"))
+	shot("secret", 0.3)
+	tell("book")
+	shot("book")
+	tell("book", 2000)
+	shot("booksecrets")
+	tell("close")
+	check("leaderboard lists this server", workspace.Diner.FoodCourt.Leaderboard:FindFirstChildWhichIsA("SurfaceGui") ~= nil)
+	tell("board")
+	shot("board", 2.5)
+	-- Dress the kitchens as every theme for a look at each one.
+	local fakes = {}
+	for index = 1, 8 do
+		fakes[index] = { index = index, cframe = Config.kitchenCFrame(index), home = CFrame.new(), owner = nil }
+		local folder = workspace.Diner.Kitchens["Kitchen" .. index]
+		fakes[index].shell = folder
+		fakes[index].station = workspace.Diner.Stations[tostring(index)]
+		fakes[index].prompt = fakes[index].station:FindFirstChildWhichIsA("ProximityPrompt", true)
+		World.setKitchen(fakes[index], index, "Test")
+	end
+	for index = 1, 10 do
+		if index > 8 then
+			World.setKitchen(fakes[index - 8], index, "Test")
+		end
+		tell("theme", (index - 1) % 8 + 1)
+		task.wait(1)
+		print("[PLAYTEST] SHOT theme" .. index)
+		task.wait(1.6)
+	end
+	tell("hall")
+	shot("hall", 1.5)
+	tell("view", Vector3.new(0, 13, -34), Vector3.new(0, 6, 14), 80)
+	shot("square", 1.5)
+	tell("view", Vector3.new(-52, 9, -30), Vector3.new(-78, 6, -6), 80)
+	shot("diner", 1)
+	tell("view", Vector3.new(6, 9, -4), Vector3.new(-2, 13, -40), 85)
+	shot("statue", 1)
+	tell("poster", 1)
+	shot("poster", 1)
+	tell("poster", 18)
+	shot("dinerposter", 1)
+	tell("view", Vector3.new(-104, 12, 20), Vector3.new(-100, 8, -40), 85)
+	shot("westend", 1)
+	local posters = {}
+	for _, face in game:GetService("CollectionService"):GetTagged("Poster") do
+		posters[face:GetAttribute("Poster")] = true
+	end
+	check("every motivational poster hangs somewhere", #posters == #require(ReplicatedStorage.Shared.Posters), #posters)
+	tell("map")
+	shot("map", 1.5)
+	tell("gallery")
+	shot("gallery", 1.5)
+	finish()
+	return
+end
+
 check("it starts as a Student Flat", kitchenSign(mine):find("Student Flat") ~= nil, kitchenSign(mine))
 check("spare kitchens are closed", kitchenSign(mine % 8 + 1) == "Empty Kitchen")
 task.wait(4)
@@ -265,41 +360,4 @@ move(atMicrowave(mine))
 tell("prompt", tostring(mine))
 check("the same kitchen now earns double", waitFor(3, function() return get("Waiting") and get("Room") == 2 end))
 shot("family")
-for _, kind in { "Spark", "Timer" } do
-	player:SetAttribute("TestMoment", nil)
-	-- Moments stop at the level cap, and test levels fly by.
-	Config.LEVEL_GROWTH = 1.5
-	tell("moment", kind)
-	check(kind .. " while waiting pays Heat", waitFor(40, function() return player:GetAttribute("TestMoment") ~= nil end) and tonumber(player:GetAttribute("TestMoment"):match("%d+$")) > 0, player:GetAttribute("TestMoment"))
-end
-check("leaderboard lists this server", workspace.Diner.FoodCourt.Leaderboard:FindFirstChildWhichIsA("SurfaceGui") ~= nil)
-tell("board")
-shot("board", 2.5)
--- Dress the kitchens as every theme for a look at each one.
-local fakes = {}
-for index = 1, 8 do
-	fakes[index] = { index = index, cframe = Config.kitchenCFrame(index), home = CFrame.new(), owner = nil }
-	local folder = workspace.Diner.Kitchens["Kitchen" .. index]
-	fakes[index].shell = folder
-	fakes[index].station = workspace.Diner.Stations[tostring(index)]
-	fakes[index].prompt = fakes[index].station:FindFirstChildWhichIsA("ProximityPrompt", true)
-	World.setKitchen(fakes[index], index, "Test")
-end
-for index = 1, 10 do
-	if index > 8 then
-		World.setKitchen(fakes[index - 8], index, "Test")
-	end
-	tell("theme", (index - 1) % 8 + 1)
-	task.wait(1)
-	print("[PLAYTEST] SHOT theme" .. index)
-	task.wait(1.6)
-end
-tell("hall")
-shot("hall", 1.5)
-tell("map")
-shot("map", 1.5)
-tell("gallery")
-shot("gallery", 1.5)
-print("[PLAYTEST] DONE failures=" .. failures)
-task.wait(1)
-game:GetService("StudioTestService"):EndTest(failures)
+finish()

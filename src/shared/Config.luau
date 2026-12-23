@@ -99,6 +99,8 @@ export type Data = {
 	MusicOff: boolean,
 	LastSeen: number,
 	Daily: { Day: number, Streak: number },
+	Found: { [string]: boolean }, -- buddy book: "rarity-grade" of every buddy ever owned
+	Secrets: { [string]: boolean }, -- secret dinners seen, by index
 	Seen: { [string]: boolean }, -- first-time steps already sent to analytics
 }
 
@@ -208,6 +210,48 @@ function Config.aromaBoost(data: Data): number
 	return 1 + Config.itemValue("Aroma", data.Aroma)
 end
 
+-- The buddy book: a small permanent bonus for every buddy and secret dinner ever found.
+Config.BOOK_BONUS = 0.02
+-- Reaching max level by waiting sometimes serves one of these instead. Models/Secrets has them in the same order.
+Config.Secrets = { "Someone's Left Shoe", "A Smaller Microwave", "The Moon, Reheated", "An Annoyed Pigeon", "A Rubber Duck" }
+Config.SECRET_CHANCE = 0.05
+Config.SECRET_FORKS = 1
+
+function Config.bookCount(data: Data): number
+	local count = 0
+	for _ in data.Found do
+		count += 1
+	end
+	for _ in data.Secrets do
+		count += 1
+	end
+	return count
+end
+
+function Config.bookSize(): number
+	return #Config.Rarities * #Config.Grades + #Config.Secrets
+end
+
+function Config.bookBoost(data: Data): number
+	return 1 + Config.BOOK_BONUS * Config.bookCount(data)
+end
+
+-- Power Surge: now and then everyone on the server earns more, and more still the more people are waiting.
+Config.SURGE_EVERY = 600
+Config.SURGE_SECONDS = 60
+Config.SURGE_MULT = 2
+Config.SURGE_PER_COOK = 0.1
+function Config.surgeMult(cooks: number): number
+	return Config.SURGE_MULT + Config.SURGE_PER_COOK * math.max(0, cooks - 1)
+end
+
+-- For each Roblox friend in the same server.
+Config.FRIEND_BONUS = 0.1
+function Config.friendBoost(friends: number): number
+	return 1 + Config.FRIEND_BONUS * friends
+end
+
+-- What the player's own save earns; the server adds Power Surges and friends on top.
 function Config.heatPerSecond(data: Data, tierIndex: number): number
 	local passes = 1
 	for id, mult in Config.PASS_HEAT do
@@ -220,6 +264,7 @@ function Config.heatPerSecond(data: Data, tierIndex: number): number
 		* Config.rebirthBonus(data.Rebirths)
 		* Config.buddyBoost(data)
 		* Config.aromaBoost(data)
+		* Config.bookBoost(data)
 		* (1 + 0.1 * (data.Upgrades.Stool + data.Upgrades.Lead))
 		* passes
 end
@@ -234,8 +279,16 @@ end
 
 -- Little things to do while waiting. Rewards are seconds of your own Heat; ignoring them costs nothing.
 Config.MOMENT_GAP = { min = 14, max = 22 }
-Config.MOMENT_SECONDS = { Spark = 5, Timer = 5 } :: { [string]: number }
-Config.SPARK_REWARD = 6
+-- `taps` is how many it takes; the Timer is stopped instead and graded below.
+export type Moment = { seconds: number, taps: number, reward: number, label: string, done: string }
+Config.Moments = {
+	Spark = { seconds = 5, taps = 1, reward = 6, label = "TAP!", done = "Spark caught!" },
+	Boil = { seconds = 5, taps = 10, reward = 14, label = "BOILING!", done = "Saved the sauce!" },
+	Alarm = { seconds = 6, taps = 3, reward = 12, label = "SILENCE!", done = "Peace at last." },
+	Timer = { seconds = 5, taps = 0, reward = 0, label = "", done = "" },
+} :: { [string]: Moment }
+Config.MomentKinds = { "Spark", "Boil", "Alarm", "Timer" }
+Config.FASTEST_TAP = 0.04
 Config.TIMER_TARGET = 1 -- stop the countdown here
 Config.TimerGrades = {
 	{ within = 0.1, reward = 25, name = "PERFECT!" },
@@ -244,8 +297,9 @@ Config.TimerGrades = {
 
 -- `left` is what the countdown showed when it was stopped.
 function Config.momentReward(kind: string, left: number): (number, string)
-	if kind == "Spark" then
-		return Config.SPARK_REWARD, "Spark caught!"
+	local moment = Config.Moments[kind]
+	if moment.taps > 0 then
+		return moment.reward, moment.done
 	end
 	for _, grade in Config.TimerGrades do
 		if math.abs(left - Config.TIMER_TARGET) <= grade.within then

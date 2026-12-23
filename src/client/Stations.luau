@@ -11,6 +11,7 @@ local Format = require(Shared.Format)
 local ModelBuilder = require(Shared.ModelBuilder)
 local Microwaves = require(Shared.Models.Microwaves)
 local Foods = require(Shared.Models.Foods)
+local Secrets = require(Shared.Models.Secrets)
 local Progress = require(script.Parent.Progress)
 local Sounds = require(script.Parent.Sounds)
 
@@ -121,6 +122,7 @@ function Stations.start(folder: Instance)
 	end
 end
 
+-- 0 is an empty turntable; below 0 is a secret dinner.
 local function setFood(view: View, index: number)
 	if view.foodIndex == index then
 		return
@@ -130,8 +132,8 @@ local function setFood(view: View, index: number)
 		view.food:Destroy()
 		view.food = nil
 	end
-	if index > 0 then
-		local data = Foods.Foods[index]
+	if index ~= 0 then
+		local data = if index > 0 then Foods.Foods[index] else Secrets[-index]
 		local food = ModelBuilder.build(data.Name, data.Parts)
 		food.Parent = view.station
 		view.food = food
@@ -197,7 +199,8 @@ function Stations.update(dt: number)
 		setLoop(view.loops.sizzle, running)
 		setLoop(view.loops.popping, running and progress >= POPPING_FROM)
 
-		setFood(view, if occupant then Progress.foodIndex(progress) else 0)
+		local secret = view.station:GetAttribute("Secret") :: number? or 0
+		setFood(view, if not occupant then 0 elseif secret > 0 then -secret else Progress.foodIndex(progress))
 		if view.station:GetAttribute("OwnerId") == 0 then
 			view.screen.Text = "--:--"
 		elseif not occupant then

@@ -19,6 +19,7 @@ local Panels = {}
 
 local data: Config.Data? = nil
 local canSpin = false
+local bookTab: () -> ()
 local send: (string, any?, any?, any?) -> () = function() end
 local frames: { [string]: Frame } = {}
 local open: string? = nil
@@ -173,13 +174,16 @@ do
 	local summary = Ui.left({ Position = UDim2.fromOffset(24, 50), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "", Parent = frame })
 	local kind = "Buddy"
 	local tabs: { [string]: TextButton } = {}
-	for i, tab in { { "Buddy", "Food Buddies" }, { "Aroma", "Aromas" } } do
-		tabs[tab[1]] = Ui.button({ Position = UDim2.fromOffset(22 + (i - 1) * 180, 78), Size = UDim2.fromOffset(170, 38), TextSize = 20, Text = tab[2], Parent = frame }, function()
+	bookTab = function()
+		kind = "Book"
+	end
+	for i, tab in { { "Buddy", "Buddies" }, { "Aroma", "Aromas" }, { "Book", "Book" } } do
+		tabs[tab[1]] = Ui.button({ Position = UDim2.fromOffset(22 + (i - 1) * 121, 78), Size = UDim2.fromOffset(112, 38), TextSize = 20, Text = tab[2], Parent = frame }, function()
 			kind = tab[1]
 			refreshers.Buddies()
 		end)
 	end
-	Ui.button({ Position = UDim2.fromOffset(390, 78), Size = UDim2.fromOffset(136, 38), BackgroundColor3 = Ui.GREEN, TextSize = 18, Text = "EQUIP BEST", Parent = frame }, function()
+	local equipBest = Ui.button({ Position = UDim2.fromOffset(390, 78), Size = UDim2.fromOffset(136, 38), BackgroundColor3 = Ui.GREEN, TextSize = 18, Text = "EQUIP BEST", Parent = frame }, function()
 		Sounds.play("beep")
 		send("EquipBest", kind)
 	end)
@@ -220,6 +224,32 @@ do
 		end
 	end
 
+	-- The book: every buddy at every grade, then the secret dinners. Blank until found.
+	local function page(order: number, found: boolean, name: string, hint: string, color: Color3, picture: ImageLabel)
+		local cell = make("Frame", { BackgroundColor3 = if found then color else Ui.SAND, LayoutOrder = order, Parent = body }, { Ui.round(14), Ui.border(2) })
+		picture.Parent = cell
+		if not found then
+			picture.ImageColor3 = Color3.new()
+			picture.ImageTransparency = 0.45
+		end
+		text({ Position = UDim2.fromOffset(6, 104), Size = UDim2.new(1, -12, 0, 24), Text = if found then name else "???", Parent = cell })
+		text({ Position = UDim2.fromOffset(6, 134), Size = UDim2.new(1, -12, 0, 20), TextColor3 = Ui.SOFT, Text = if found then string.format("+%d%% Heat", Config.BOOK_BONUS * 100) else hint, Parent = cell })
+	end
+	local function drawBook(save: Config.Data)
+		local props = function(): { [string]: any }
+			return { Position = UDim2.fromOffset(32, 8), Size = UDim2.fromOffset(90, 90) }
+		end
+		for grade, info in Config.Grades do
+			for rarity, details in Config.Rarities do
+				local key = Config.itemKey(1, rarity, grade)
+				page(grade * 10 + rarity, save.Found[rarity .. "-" .. grade] == true, Config.itemName("Buddy", key), if grade == 1 then details.name .. " spin" else "Merge three", details.color, itemPicture("Buddy", key, props()))
+			end
+		end
+		for index, name in Config.Secrets do
+			page(100 + index, save.Secrets[tostring(index)] == true, name, "Secret dinner", Ui.YELLOW, Ui.icon("mystery_meal", props()))
+		end
+	end
+
 	refreshers.Buddies = function()
 		local save = data
 		if not save then
@@ -228,15 +258,22 @@ do
 		for id, tab in tabs do
 			tab.BackgroundColor3 = if id == kind then Ui.PURPLE else Ui.GREY
 		end
-		title.Text = if kind == "Buddy" then "Food Buddies" else "Aromas"
+		title.Text = if kind == "Buddy" then "Food Buddies" elseif kind == "Aroma" then "Aromas" else "Buddy book"
+		equipBest.Visible = kind ~= "Book"
 		mergeAll.Visible = kind == "Buddy"
 		summary.Text = if kind == "Buddy"
 			then string.format("Equipped %d/%d  |  Heat x%.2f  |  Three the same merge into a Golden, three Goldens into a Burnt", #save.Equipped, Config.buddySlots(save), Config.buddyBoost(save))
+			elseif kind == "Book" then string.format("Found %d/%d  |  Heat x%.2f, forever  |  Secret dinners turn up at max level", Config.bookCount(save), Config.bookSize(), Config.bookBoost(save))
 			else string.format("Wear one at a time  |  Heat x%.2f", Config.aromaBoost(save))
 		for _, child in body:GetChildren() do
 			if child:IsA("Frame") then
 				child:Destroy()
 			end
+		end
+		if kind == "Book" then
+			empty.Text = ""
+			drawBook(save)
+			return
 		end
 		local bag = if kind == "Buddy" then save.Buddies else save.Aromas
 		empty.Text = if next(bag) then "" else "Nothing yet. Spin for one in the Buddy and Aroma corner!"
@@ -412,6 +449,11 @@ do
 		TweenService:Create(pictureScale, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 		Sounds.play("ding", nil, 0.7 + rarity * 0.12)
 	end
+end
+
+function Panels.openBook()
+	bookTab()
+	show("Buddies")
 end
 
 function Panels.toggleAutoSpin()

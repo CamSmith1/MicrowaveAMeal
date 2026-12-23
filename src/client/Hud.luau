@@ -3,6 +3,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage.Shared
 local Config = require(Shared.Config)
@@ -35,12 +36,8 @@ local gui = make("ScreenGui", {
 })
 Hud.gui = gui
 local scale = make("UIScale", { Parent = gui })
-local function rescale()
-	local size = workspace.CurrentCamera.ViewportSize
-	scale.Scale = math.clamp(math.min(size.X / 1280, size.Y / 720), 0.5, 1.4)
-end
-rescale()
-workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(rescale)
+-- Each entry moves one piece of the left column between the full and the phone layout.
+local movers: { (compact: boolean) -> () } = {}
 
 -- Top: hint and run counter --------------------------------------------------------
 local hint = text({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.fromOffset(620, 30), TextColor3 = Ui.WHITE, Text = "", Parent = gui })
@@ -51,21 +48,39 @@ icon("icon_rush", { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset
 local runText = text({ Size = UDim2.new(1, -78, 1, -18), Position = UDim2.fromOffset(58, 9), TextColor3 = Ui.WHITE, Text = "", Parent = runPill })
 
 -- Left: currencies and menu buttons ----------------------------------------------------
-local function pill(iconName: string, y: number): TextLabel
+local function pill(iconName: string, y: number, row: number): TextLabel
 	local frame = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, y), Size = UDim2.fromOffset(180, 48), BackgroundColor3 = Ui.CREAM, Parent = gui }, { Ui.round(24), Ui.border(4) })
 	icon(iconName, { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset(-14, -9), Parent = frame })
+	table.insert(movers, function(compact)
+		frame.Position = if compact then UDim2.fromOffset(28, 34 + row * 56) else UDim2.new(0, 28, 0.5, y)
+	end)
 	return Ui.left({ Size = UDim2.new(1, -66, 1, -14), Position = UDim2.fromOffset(54, 7), Text = "0", Parent = frame })
 end
-local tipsText = pill("icon_tips", -180)
-local forksText = pill("icon_fork", -120)
+local tipsText = pill("icon_tips", -180, 0)
+local forksText = pill("icon_fork", -120, 1)
+
+-- On a phone a menu button is only its icon, in rows of three above the thumbstick.
+local slots = 0
+local function compactButton(button: TextButton, label: TextLabel, picture: ImageLabel)
+	local slot = slots
+	slots += 1
+	local position, size, picturePosition = button.Position, button.Size, picture.Position
+	table.insert(movers, function(compact)
+		label.Visible = not compact
+		button.Size = if compact then UDim2.fromOffset(64, 56) else size
+		button.Position = if compact then UDim2.fromOffset(20 + slot % 3 * 72, 150 + slot // 3 * 64) else position
+		picture.Position = if compact then UDim2.new(0.5, -picture.Size.X.Offset / 2, 0.5, -picture.Size.Y.Offset / 2) else picturePosition
+	end)
+end
 
 local dots: { [string]: Frame } = {}
 local function menuButton(name: string, label: string, iconName: string, y: number, color: Color3)
 	local button = Ui.button({ Name = name, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, y), Size = UDim2.fromOffset(180, 50), BackgroundColor3 = color, Text = "", Parent = gui }, function()
 		Hud.openPanel(name)
 	end)
-	icon(iconName, { Size = UDim2.fromOffset(58, 58), Position = UDim2.fromOffset(-10, -5), Parent = button })
-	text({ Size = UDim2.new(1, -62, 1, -20), Position = UDim2.fromOffset(52, 10), TextColor3 = Ui.WHITE, Text = label, Parent = button })
+	local picture = icon(iconName, { Size = UDim2.fromOffset(58, 58), Position = UDim2.fromOffset(-10, -5), Parent = button })
+	local words = text({ Size = UDim2.new(1, -62, 1, -20), Position = UDim2.fromOffset(52, 10), TextColor3 = Ui.WHITE, Text = label, Parent = button })
+	compactButton(button, words, picture)
 	dots[name] = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4, 0, 4), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Ui.RED, Visible = false, Parent = button }, { Ui.round(9), Ui.border(3) })
 end
 Hud.openPanel = function(_name: string) end
@@ -79,8 +94,22 @@ Hud.toggleMusic = function() end
 local music = Ui.button({ Name = "Music", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, 186), Size = UDim2.fromOffset(180, 44), BackgroundColor3 = Color3.fromRGB(58, 150, 146), Text = "", Parent = gui }, function()
 	Hud.toggleMusic()
 end)
-icon("icon_music", { Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(-8, -5), Parent = music })
+local musicIcon = icon("icon_music", { Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(-8, -5), Parent = music })
 local musicText = text({ Size = UDim2.new(1, -62, 1, -18), Position = UDim2.fromOffset(52, 9), TextColor3 = Ui.WHITE, Text = "", Parent = music })
+compactButton(music, musicText, musicIcon)
+
+function Hud.layout(size: Vector2, touch: boolean)
+	scale.Scale = math.clamp(math.min(size.X / 1280, size.Y / 720), 0.5, 1.4)
+	for _, move in movers do
+		move(touch and size.Y < 600)
+	end
+end
+local function relayout()
+	Hud.layout(workspace.CurrentCamera.ViewportSize, UserInputService.TouchEnabled)
+end
+relayout()
+workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(relayout)
+
 function Hud.setMusic(on: boolean)
 	musicText.Text = if on then "MUSIC ON" else "MUSIC OFF"
 	music.BackgroundColor3 = if on then Color3.fromRGB(58, 150, 146) else Ui.GREY
@@ -97,6 +126,11 @@ local overloadTitle = text({ Position = UDim2.fromOffset(46, 10), Size = UDim2.n
 local levelNeed = Ui.left({ Position = UDim2.fromOffset(18, 44), Size = UDim2.new(1, -32, 0, 22), Text = "", Parent = overload })
 local mealNeed = Ui.left({ Position = UDim2.fromOffset(18, 70), Size = UDim2.new(1, -32, 0, 22), Text = "", Parent = overload })
 local overloadNote = Ui.left({ Position = UDim2.fromOffset(18, 100), Size = UDim2.new(1, -32, 0, 20), TextColor3 = Ui.SOFT, Text = "", Parent = overload })
+
+-- Above it: the next Power Surge, or how long this one lasts
+local surge = make("Frame", { Name = "Surge", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -24, 0.5, -116), Size = UDim2.fromOffset(236, 46), BackgroundColor3 = Ui.CREAM, Parent = gui }, { Ui.round(23), Ui.border(4) })
+icon("icon_heat", { Size = UDim2.fromOffset(54, 54), Position = UDim2.fromOffset(-14, -6), Parent = surge })
+local surgeText = text({ Position = UDim2.fromOffset(44, 10), Size = UDim2.new(1, -58, 1, -20), Text = "", Parent = surge })
 
 -- Bottom: Heat bar --------------------------------------------------------------------------------
 local panel = make("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -14), Size = UDim2.fromOffset(620, 104), BackgroundColor3 = Ui.CREAM, Parent = gui }, { Ui.round(22), Ui.border(4) })
@@ -206,6 +240,16 @@ function Hud.update()
 		hint.Text = if get("Kitchen") then "Walk up to your microwave and wait for dinner." else "Every kitchen is taken. You're next in line."
 	end
 
+	local now = workspace:GetServerTimeNow()
+	local surgeEnds = workspace:GetAttribute("SurgeEndsAt") :: number? or 0
+	if surgeEnds > now then
+		surge.BackgroundColor3 = Ui.YELLOW
+		surgeText.Text = string.format("SURGE x%.1f  %s", workspace:GetAttribute("SurgeMult") :: number, Format.clock(surgeEnds - now))
+	else
+		surge.BackgroundColor3 = Ui.CREAM
+		surgeText.Text = "Power Surge " .. Format.clock((workspace:GetAttribute("NextSurgeAt") :: number? or now) - now)
+	end
+
 	runPill.Visible = serving or over
 	again.Visible = over and not Hud.menuOpen
 	tipsText.Text = Format.number(tips)
@@ -227,6 +271,10 @@ function Hud.update()
 		barText.Text = string.format("%s / %s Heat  (%s)", Format.number(get("Heat")), Format.number(need), Format.clock(Progress.secondsLeft(player)))
 	end
 	rateText.Text = string.format("%s  |  %s Heat/s  |  %s (x%.1f)", Config.Tiers[get("Room")].name, Format.number(rate), Config.rebirthText(rebirths), Config.rebirthBonus(rebirths))
+	local friends = get("Friends") or 0
+	if friends > 0 then
+		rateText.Text ..= string.format("  |  %d %s +%d%%", friends, if friends == 1 then "friend" else "friends", math.round((Config.friendBoost(friends) - 1) * 100))
+	end
 
 	overloadTitle.Text = "OVERLOAD " .. (rebirths + 1)
 	levelNeed.Text = (if atCap then "✔ " else "• ") .. string.format("Level %d/%d", level, cap)

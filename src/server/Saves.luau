@@ -26,6 +26,8 @@ local TEMPLATE: Config.Data = {
 	MusicOff = false,
 	LastSeen = 0,
 	Daily = { Day = 0, Streak = 0 },
+	Found = {},
+	Secrets = {},
 	Seen = {},
 }
 

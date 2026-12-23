@@ -8,6 +8,7 @@ local Lighting = game:GetService("Lighting")
 
 local Config = require(ReplicatedStorage.Shared.Config)
 local Decor = require(ReplicatedStorage.Shared.Models.Decor)
+local Microwaves = require(ReplicatedStorage.Shared.Models.Microwaves)
 local Themes = require(ReplicatedStorage.Shared.Models.Themes)
 local ModelBuilder = require(ReplicatedStorage.Shared.ModelBuilder)
 
@@ -17,6 +18,7 @@ local rgb = Color3.fromRGB
 local CREAM, TEAL, RED, WOOD = rgb(246, 232, 205), rgb(58, 150, 146), rgb(178, 72, 46), rgb(120, 78, 44)
 local ORANGE, DARK, YELLOW = rgb(245, 146, 50), rgb(20, 36, 42), rgb(255, 205, 74)
 local WALL = 0.6
+local GOLD = rgb(226, 166, 62)
 
 local function part(parent: Instance?, name: string, size: Vector3, cframe: CFrame, color: Color3, material: Enum.Material?): Part
 	local p = Instance.new("Part")
@@ -63,6 +65,59 @@ local function prompt(parent: Instance, name: string, action: string, object: st
 	return p
 end
 
+-- Trim is only for looks: nothing bumps into it and the camera sees past it.
+local function trim(parent: Instance, name: string, size: Vector3, cframe: CFrame, color: Color3, material: Enum.Material?): Part
+	local p = part(parent, name, size, cframe, color, material)
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	return p
+end
+
+local function glow(parent: BasePart, color: Color3, range: number, brightness: number)
+	local light = Instance.new("PointLight")
+	light.Color = color
+	light.Range = range
+	light.Brightness = brightness
+	light.Parent = parent
+end
+
+-- What makes a box of walls look like a shop: skirting, capped walls, a lit sign and a striped awning.
+local function dressRoom(folder: Instance, room: Config.Room, wall: Color3)
+	local cf, size = room.cframe, room.size
+	local dark, front = wall:Lerp(Color3.new(), 0.45), -size.Z / 2
+	local innerX, innerZ = size.X / 2 - WALL - 0.1, size.Z / 2 - WALL - 0.05
+	trim(folder, "Skirting", Vector3.new(size.X - 1.3, 0.9, 0.2), cf * CFrame.new(0, 0.55, innerZ), dark)
+	trim(folder, "Cap", Vector3.new(size.X - 0.1, 0.4, 1), cf * CFrame.new(0, size.Y + 0.2, size.Z / 2 - 0.5), CREAM)
+	for _, side in { -1, 1 } do
+		trim(folder, "Skirting", Vector3.new(0.2, 0.9, size.Z - 1.3), cf * CFrame.new(side * innerX, 0.55, 0), dark)
+		trim(folder, "Cap", Vector3.new(0.9, 0.4, size.Z - 1), cf * CFrame.new(side * (size.X / 2 - 0.5), size.Y + 0.2, -0.5), CREAM)
+		trim(folder, "Post", Vector3.new(1, size.Y, 1), cf * CFrame.new(side * (size.X / 2 - 0.45), size.Y / 2, front + 0.3), CREAM)
+		trim(folder, "PostFoot", Vector3.new(1.2, 1, 1.3), cf * CFrame.new(side * (size.X / 2 - 0.5), 0.5, front + 0.3), WOOD)
+	end
+	trim(folder, "SignTop", Vector3.new(size.X - 0.1, 0.35, 1.1), cf * CFrame.new(0, size.Y + 0.1, front + 0.35), GOLD)
+	trim(folder, "SignGlow", Vector3.new(size.X - 2, 0.16, 0.3), cf * CFrame.new(0, size.Y - 2.85, front - 0.1), wall:Lerp(Color3.new(1, 1, 1), 0.25), Enum.Material.Neon)
+
+	local count = math.floor(size.X / 2.5 / 2) * 2 + 1 -- odd, so both ends match
+	local width = (size.X - 0.4) / count
+	for i = 1, count do
+		local x = (i - (count + 1) / 2) * width
+		local color = if i % 2 == 1 then wall:Lerp(Color3.new(1, 1, 1), 0.06) else CREAM
+		trim(folder, "Awning", Vector3.new(width, 0.16, 2.2), cf * CFrame.new(x, size.Y - 3.5, front - 1) * CFrame.Angles(math.rad(-24), 0, 0), color)
+		trim(folder, "AwningEdge", Vector3.new(width, 0.7, 0.12), cf * CFrame.new(x, size.Y - 4.25, front - 2), color)
+	end
+end
+
+-- The face of the poster points along the frame's -Z.
+local function poster(parent: Instance, index: number, cframe: CFrame, scale: number?)
+	local s = scale or 1
+	trim(parent, "PosterFrame", Vector3.new(6.5 * s, 8.9 * s, 0.3), cframe, GOLD, Enum.Material.Wood)
+	local face = trim(parent, "PosterFace", Vector3.new(6 * s, 8.4 * s, 0.1), cframe * CFrame.new(0, 0, -0.18), CREAM)
+	face:SetAttribute("Poster", index)
+	CollectionService:AddTag(face, "Poster")
+end
+
 local function buildRoom(map: Instance, room: Config.Room, wall: Color3, floor: Color3, tiled: boolean?): Folder
 	local folder = Instance.new("Folder")
 	folder.Name = room.name
@@ -81,6 +136,7 @@ local function buildRoom(map: Instance, room: Config.Room, wall: Color3, floor: 
 	local lintel = part(folder, "Sign", Vector3.new(size.X - 0.1, 3, 0.8), cf * CFrame.new(0, size.Y - 1.5, -size.Z / 2 + 0.4), DARK)
 	lintel.CanCollide = false
 	sign(lintel, room.name)
+	dressRoom(folder, room, wall)
 	folder.Parent = map
 	return folder
 end
@@ -135,7 +191,7 @@ local function buildHall(map: Instance)
 			part(hall, "Wall", Vector3.new(length + 2, size.Y, 1), face * CFrame.new(0, size.Y / 2, 0.5), rgb(250, 226, 186)),
 			part(hall, "Wainscot", Vector3.new(length, 4.5, 0.3), face * CFrame.new(0, 2.25, -0.1), TEAL),
 			part(hall, "Rail", Vector3.new(length, 0.6, 0.5), face * CFrame.new(0, 4.7, -0.15), RED),
-			part(hall, "Glow", Vector3.new(length, 0.3, 0.3), face * CFrame.new(0, size.Y - 2.5, -0.2), rgb(255, 190, 90), Enum.Material.Neon),
+			part(hall, "Glow", Vector3.new(length, 0.3, 0.3), face * CFrame.new(0, size.Y - 2.5, -0.2), rgb(214, 104, 34), Enum.Material.Neon),
 		}
 		for _, layer in layers do
 			layer.CastShadow = false
@@ -168,9 +224,53 @@ local function buildHall(map: Instance)
 		end
 	end
 
+	-- Pillars between the windows
+	for _, entry in sides do
+		local face, length = entry[1] :: CFrame, entry[2] :: number
+		local count = math.floor(length / 30) + 1
+		for i = 1, count do
+			local at = face * CFrame.new((i - (count + 1) / 2) * 30, 0, -0.4)
+			trim(hall, "Pillar", Vector3.new(1.8, size.Y, 0.8), at * CFrame.new(0, size.Y / 2, 0), WOOD, Enum.Material.Wood)
+			trim(hall, "PillarHead", Vector3.new(2.8, 1, 1.4), at * CFrame.new(0, size.Y - 3.6, 0), GOLD)
+		end
+	end
+
+	-- Bunting and hanging baskets over the walkway, clear of the signs
+	local flags = { RED, YELLOW, TEAL, CREAM, ORANGE }
+	for x = -120, 120, 24 do
+		for i = 0, if x == 0 then -1 else 8 do -- the big microwave hangs at 0
+			local t = i / 8
+			local sag = 3.2 * 4 * t * (1 - t)
+			trim(hall, "Flag", Vector3.new(0.12, 1.25, 1.25), CFrame.new(x, y + 21.5 - sag, -36 + 16 * t) * CFrame.Angles(math.rad(45), 0, 0), flags[i % #flags + 1])
+		end
+		for _, z in { -36.5, -19.5 } do
+			trim(hall, "BasketRope", Vector3.new(0.12, 8, 0.12), CFrame.new(x, y + size.Y - 5, z), DARK)
+			trim(hall, "Basket", Vector3.new(2.2, 1.2, 2.2), CFrame.new(x, y + size.Y - 9.4, z), WOOD, Enum.Material.Wood)
+			for i, leaf in { { 0, 0.9, 0, 2.4 }, { 1, 0.2, 0.5, 1.7 }, { -1, 0.1, -0.5, 1.8 }, { 0.4, -0.6, -1, 1.4 }, { -0.5, -0.7, 1, 1.3 } } do
+				local ball = trim(hall, "Leaves", Vector3.one * leaf[4], CFrame.new(x + leaf[1], y + size.Y - 9.2 + leaf[2], z + leaf[3]), if i % 2 == 0 then rgb(88, 160, 74) else rgb(58, 128, 66), Enum.Material.Grass)
+				ball.Shape = Enum.PartType.Ball
+			end
+		end
+	end
+
+	-- The landmark over the spawn: one very large microwave.
+	local statue = place(hall, Microwaves[4], CFrame.new(0, y + 19, -28) * CFrame.Angles(0, math.pi, 0), false)
+	statue:ScaleTo(1.7)
+	for _, x in { -4, 4 } do
+		trim(hall, "StatueRope", Vector3.new(0.25, 12, 0.25), CFrame.new(x, y + size.Y - 4, -28), DARK)
+	end
+
+	local function rug(x: number, z: number, color: Color3)
+		for i, ring in { { 11, color }, { 9.6, CREAM }, { 8.8, color:Lerp(Color3.new(1, 1, 1), 0.15) } } do
+			local disc = trim(hall, "Rug", Vector3.new(0.06 + i * 0.03, ring[1] :: number, ring[1] :: number), CFrame.new(x, y - 0.07, z) * CFrame.Angles(0, 0, math.pi / 2), ring[2] :: Color3)
+			disc.Shape = Enum.PartType.Cylinder
+		end
+	end
+
 	-- Tables in the open square between the big rooms.
 	for _, spot in { { -5.5, -11 }, { 5.5, -2 }, { -5.5, 7 }, { 5.5, 16 } } do
 		place(hall, Decor.TableSet, CFrame.new(spot[1], y - 0.1, spot[2]), true)
+		rug(spot[1], spot[2], if spot[1] > 0 then TEAL else RED)
 	end
 
 	-- Plants where the kitchens meet; the gaps between the big rooms get one too.
@@ -183,26 +283,45 @@ local function buildHall(map: Instance)
 	end
 
 	-- The leaderboard hangs on the back wall of the square; Server/Leaderboard fills it in.
-	local board = part(hall, "Leaderboard", Vector3.new(18, 13, 0.4), CFrame.new(0, y + 10, Config.HALL_CENTRE.Z + size.Z / 2 - 0.7), DARK)
+	local board = part(hall, "Leaderboard", Vector3.new(18, 13, 0.4), CFrame.new(0, y + 10, Config.HALL_CENTRE.Z + size.Z / 2 - 1.1), DARK)
+	trim(hall, "BoardFrame", Vector3.new(19, 14, 0.4), board.CFrame * CFrame.new(0, 0, 0.15), GOLD)
 	board.CastShadow = false
 
 	-- Seating at both ends, with posters and a small arcade.
 	for _, spot in { { -113, -9 }, { -113, 6 }, { -113, 19 }, { 97, -10 }, { 97, 5 }, { 97, 18 }, { 112, -3 }, { 112, 12 } } do
 		place(hall, Decor.TableSet, CFrame.new(spot[1], y - 0.1, spot[2]), true)
+		rug(spot[1], spot[2], if spot[1] > 0 then TEAL else RED)
 	end
 	for i, z in { -14, -8, -2 } do
 		place(hall, Decor.Arcade, CFrame.new(124.5, y - 0.1, z) * CFrame.Angles(0, math.pi / 2, 0), true)
-		picture(hall, "poster_" .. i, Vector2.new(6, 9), CFrame.new(-126.6, y + 10.5, -14 + i * 9) * CFrame.Angles(0, -math.pi / 2, 0), WOOD, false)
-		picture(hall, "poster_" .. i, Vector2.new(6, 9), CFrame.new(126.6, y + 10.5, 0 + i * 7.5) * CFrame.Angles(0, math.pi / 2, 0), WOOD, false)
+		picture(hall, "poster_" .. i, Vector2.new(6, 9), CFrame.new(-126.6, y + 10.5, -28 + i * 15) * CFrame.Angles(0, -math.pi / 2, 0), WOOD, false)
+		picture(hall, "poster_" .. i, Vector2.new(6, 9), CFrame.new(126.6, y + 10.5, -28 + i * 15) * CFrame.Angles(0, math.pi / 2, 0), WOOD, false)
 	end
 	for _, x in { -122, 122 } do
 		place(hall, Decor.Bench, CFrame.new(x, y + 0.05, -28) * CFrame.Angles(0, if x > 0 then math.pi / 2 else -math.pi / 2, 0), true)
 	end
 
+	-- Posters on the bare outer walls of the big rooms, facing the tables
+	local EAST, WEST = CFrame.Angles(0, -math.pi / 2, 0), CFrame.Angles(0, math.pi / 2, 0)
+	for i, spot in {
+		{ Config.Chamber, 1, -10 }, { Config.Chamber, 1, 3 }, { Config.SpinCorner, -1, -11 }, { Config.SpinCorner, -1, 0 },
+		{ Config.Diner, -1, -9 }, { Config.Diner, -1, 8 }, { Config.SpinCorner, 1, -11 }, { Config.SpinCorner, 1, 0 },
+	} do
+		local room, side, z = spot[1] :: Config.Room, spot[2] :: number, spot[3] :: number
+		local x = room.cframe.X + side * (room.size.X / 2 + 0.1)
+		poster(hall, 8 + i, CFrame.new(x, y + 7.6, z) * (if side > 0 then EAST else WEST), 1.15)
+	end
+
+	local bloom = Instance.new("BloomEffect")
+	bloom.Name = "SoftGlow"
+	bloom.Intensity = 0.3
+	bloom.Size = 18
+	bloom.Threshold = 1.7
+	bloom.Parent = Lighting
 	local warmth = Instance.new("ColorCorrectionEffect")
 	warmth.Name = "Warmth"
 	warmth.TintColor = rgb(255, 246, 234)
-	warmth.Saturation = 0.08
+	warmth.Saturation = 0.1
 	warmth.Contrast = 0.06
 	warmth.Parent = Lighting
 	hall.Parent = map
@@ -235,6 +354,11 @@ function World.setKitchen(kitchen: Kitchen, tierIndex: number, ownerName: string
 
 	local back = Config.KITCHEN_SIZE.Z / 2 - WALL
 	local side = Config.KITCHEN_SIZE.X / 2 - WALL
+	-- One poster each, kept through every makeover, on the wall across from the furniture.
+	poster(shell, kitchen.index, kitchen.cframe * CFrame.new(-side + 0.24, 5.9, -4.5) * CFrame.Angles(0, -math.pi / 2, 0))
+	local lamp = trim(shell, "CeilingLamp", Vector3.new(3.4, 0.2, 3.4), kitchen.cframe * CFrame.new(0, Config.KITCHEN_SIZE.Y - 0.4, 1), rgb(255, 226, 170), Enum.Material.Neon)
+	glow(lamp, tier.wall:Lerp(rgb(255, 224, 176), 0.75), 24, 0.55)
+	trim(shell, "LampRod", Vector3.new(Config.KITCHEN_SIZE.X - 1.2, 0.25, 0.25), kitchen.cframe * CFrame.new(0, Config.KITCHEN_SIZE.Y - 0.2, 1), WOOD, Enum.Material.Wood)
 	if ownerName then
 		place(shell, Decor.WallDecor[tierIndex], kitchen.cframe * CFrame.new(0, 10.4, back - 0.02), false)
 		place(shell, { Name = "Left", Parts = theme.Left }, kitchen.cframe * CFrame.new(9.5, 0.1, back - 2.4), true)
@@ -326,6 +450,17 @@ function World.build(): Built
 	pad.CanCollide = false
 	local board = part(dinerFolder, "RushBoard", Vector3.new(26, 4, 0.4), diner.cframe * CFrame.new(0, 9.5, diner.size.Z / 2 - 0.9), DARK)
 	sign(board, "DINNER RUSH", YELLOW)
+	trim(dinerFolder, "BoardFrame", Vector3.new(27, 5, 0.3), board.CFrame * CFrame.new(0, 0, 0.12), GOLD)
+	for i, side in { -1, 1 } do
+		poster(dinerFolder, 16 + i, diner.cframe * CFrame.new(side * (diner.size.X / 2 - WALL - 0.21), 7, -8) * CFrame.Angles(0, side * math.pi / 2, 0), 1.1)
+	end
+	for _, x in { -12, 0, 12 } do
+		local lamp = place(dinerFolder, Decor.Lamp, diner.cframe * CFrame.new(x, 24, Config.COUNTER_Z), false)
+		local bulb = lamp:FindFirstChild("Bulb")
+		if bulb then
+			glow(bulb :: BasePart, rgb(255, 206, 140), 22, 0.2)
+		end
+	end
 
 	-- Overload chamber
 	local chamber = Config.Chamber
@@ -339,6 +474,15 @@ function World.build(): Built
 	local mealPad = part(chamberFolder, "MealPad", Vector3.new(5, 0.4, 5), chamber.cframe * CFrame.new(-10, 0.3, -6), YELLOW)
 	local mealPrompt = prompt(mealPad, "BuyMeal", "Buy with Tips", "Mystery Meal")
 	mealPrompt.MaxActivationDistance = 7
+
+	for _, side in { -1, 1 } do
+		local tube = trim(chamberFolder, "Tube", Vector3.new(0.5, 11, 0.5), chamber.cframe * CFrame.new(side * 12.5, 6.5, chamber.size.Z / 2 - 1.2), rgb(196, 96, 255), Enum.Material.Neon)
+		glow(tube, rgb(190, 110, 255), 11, 1)
+	end
+	-- Hazard stripes in front of the big microwave
+	for i = -7, 7 do
+		trim(chamberFolder, "Hazard", Vector3.new(1.05, 0.06, 1.4), chamber.cframe * CFrame.new(i * 1.05, 0.16, 1.2), if i % 2 == 0 then YELLOW else DARK)
+	end
 
 	-- Buddy and Aroma corner: a vending machine and a spice rack per bay (drawn by clients)
 	local corner = buildRoom(map, Config.SpinCorner, rgb(58, 132, 126), rgb(200, 226, 220), true)

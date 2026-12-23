@@ -1,12 +1,25 @@
-# Builds the test place, plays it in a new Studio window, saves screenshots and prints results.
-# Only the Studio process started here is closed afterwards.
-param([string]$OutDir = "$env:TEMP\microwave-playtest", [int]$TimeoutSeconds = 240)
+# Builds one test place per part, plays them side by side in new Studio windows, saves screenshots and
+# prints results. Only the Studio processes started here are closed afterwards.
+# One part only: -Parts extras
+param([string]$OutDir = "$env:TEMP\microwave-playtest", [int]$TimeoutSeconds = 240, [string[]]$Parts = @('loop', 'extras'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 Get-ChildItem $OutDir -Filter *.png | Remove-Item
-$place = Join-Path $OutDir 'playtest.rbxl'
-& rojo build (Join-Path $root 'test.project.json') -o $place
+# Each part gets a copy of the test project with absolute paths and its own name in an attribute.
+$template = [IO.File]::ReadAllText((Join-Path $root 'test.project.json')).Replace('"$path": "', '"$path": "' + $root.Replace('\', '/') + '/')
+$runs = foreach ($part in $Parts) {
+  $project = Join-Path $OutDir "$part.project.json"
+  [IO.File]::WriteAllText($project, $template.Replace('"MicrowaveMealTest": true', '"MicrowaveMealTest": true, "PlaytestPart": "' + $part + '"'))
+  $place = Join-Path $OutDir "playtest-$part.rbxl"
+  & rojo build $project -o $place | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "rojo build failed for $part" }
+  [pscustomobject]@{ Part = $part; Place = $place; Proc = $null; Log = $null; Seen = 0; Done = $false }
+}
+function Read-Log($path) {
+  $s = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader $s
+  try { $r.ReadToEnd() -split "`n" } finally { $r.Close() }
+}
 $studio = Get-ChildItem "$env:LOCALAPPDATA\Roblox\Versions\*\RobloxStudioBeta.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
 $plugin = "$env:LOCALAPPDATA\Roblox\Plugins\MicrowaveMealPlaytest.lua"
 Add-Type -ReferencedAssemblies System.Drawing @'
@@ -24,30 +37,39 @@ public static class Shot {
   }
 }
 '@
-$proc = $null
 try {
   Copy-Item (Join-Path $PSScriptRoot 'RunPlaytestPlugin.lua') $plugin -Force
   $started = Get-Date
-  $proc = Start-Process $studio.FullName -ArgumentList "`"$place`"" -PassThru
-  $seen = 0; $log = $null; $deadline = (Get-Date).AddSeconds($TimeoutSeconds); $done = $false
-  while (-not $done -and (Get-Date) -lt $deadline -and -not $proc.HasExited) {
+  foreach ($run in $runs) { $run.Proc = Start-Process $studio.FullName -ArgumentList "`"$($run.Place)`"" -PassThru }
+  $deadline = $started.AddSeconds($TimeoutSeconds)
+  while (($runs | Where-Object { -not $_.Done -and -not $_.Proc.HasExited }) -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 300
-    $logs = Get-ChildItem "$env:LOCALAPPDATA\Roblox\logs\*Studio*.log" | Where-Object { $_.CreationTime -ge $started }
-    $lines = @($logs | ForEach-Object { $s = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader $s; $r.ReadToEnd() -split "`n"; $r.Close() } | Where-Object { $_ -match '\[PLAYTEST\]' })
-    for (; $seen -lt $lines.Count; $seen++) {
-      $line = $lines[$seen] -replace '^.*?\[PLAYTEST\]', '[PLAYTEST]'
-      $line.Trim()
-      if ($line -match 'SHOT (\w+)') { $proc.Refresh(); [Shot]::Save($proc.MainWindowHandle, (Join-Path $OutDir "$($Matches[1]).png")) }
-      if ($line -match 'FINISHED') { $done = $true }
+    foreach ($run in $runs | Where-Object { -not $_.Done }) {
+      if (-not $run.Log) {
+        # A Studio log names the place it opened, which tells the windows apart.
+        $mark = [regex]::Escape("playtest-$($run.Part).rbxl")
+        $run.Log = Get-ChildItem "$env:LOCALAPPDATA\Roblox\logs\*Studio*.log" | Where-Object { $_.CreationTime -ge $started -and ((Read-Log $_.FullName) -match $mark) } | Select-Object -First 1 -ExpandProperty FullName
+        if (-not $run.Log) { continue }
+      }
+      $lines = @(Read-Log $run.Log | Where-Object { $_ -match '\[PLAYTEST\]' })
+      for (; $run.Seen -lt $lines.Count; $run.Seen++) {
+        $line = ($lines[$run.Seen] -replace '^.*?\[PLAYTEST\]', "[$($run.Part)]").Trim()
+        $line
+        if ($line -match 'SHOT (\w+)') { $run.Proc.Refresh(); [Shot]::Save($run.Proc.MainWindowHandle, (Join-Path $OutDir "$($Matches[1]).png")) }
+        if ($line -match 'FINISHED') { $run.Done = $true }
+      }
     }
   }
-  if (-not $done) { "Playtest did not finish"; $proc.Refresh(); [Shot]::Save($proc.MainWindowHandle, (Join-Path $OutDir 'timeout.png')) }
-  '--- warnings and errors during play'
-  $playing = $false
-  $logs | ForEach-Object { $s = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader $s; $r.ReadToEnd() -split "`n"; $r.Close() } |
-    ForEach-Object { if ($_ -match 'initiatePlaySolo') { $playing = $true }; if ($playing) { $_ } } |
-    Where-Object { $_ -match '(Error|Warning) \[FLog::(Output|Creator)|\[Images\]' -and $_ -notmatch 'PLAYTEST|telemetry|Hello |203785492|Wrap-deformer|leaving' } | Select-Object -First 30
+  foreach ($run in $runs) {
+    if (-not $run.Done) { "[$($run.Part)] FAIL did not finish"; $run.Proc.Refresh(); if (-not $run.Proc.HasExited) { [Shot]::Save($run.Proc.MainWindowHandle, (Join-Path $OutDir "timeout-$($run.Part).png")) } }
+    "--- $($run.Part): warnings and errors during play"
+    if (-not $run.Log) { continue }
+    $playing = $false
+    Read-Log $run.Log |
+      ForEach-Object { if ($_ -match 'initiatePlaySolo') { $playing = $true }; if ($playing) { $_ } } |
+      Where-Object { $_ -match '(Error|Warning) \[FLog::(Output|Creator)|\[Images\]' -and $_ -notmatch 'PLAYTEST|telemetry|Hello |203785492|Wrap-deformer|leaving' } | Select-Object -First 30
+  }
 } finally {
   if (Test-Path $plugin) { Remove-Item $plugin }
-  if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+  foreach ($run in $runs) { if ($run.Proc -and -not $run.Proc.HasExited) { Stop-Process -Id $run.Proc.Id -Force } }
 }

@@ -11,6 +11,16 @@ function Spins.pityKey(kind: string, machine: number): string
 	return kind .. machine
 end
 
+-- Writes a buddy into the book. A Golden or Burnt one proves the plainer ones were owned too.
+function Spins.discover(data: Config.Data, key: string)
+	local _, rarity, grade = Config.parseItem(key)
+	if rarity and grade then
+		for i = 1, grade do
+			data.Found[rarity .. "-" .. i] = true
+		end
+	end
+end
+
 function Spins.roll(data: Config.Data, kind: string, machine: number): (string, number)
 	local pityKey = Spins.pityKey(kind, machine)
 	local pity = (data.Pity[pityKey] or 0) + 1
@@ -36,6 +46,9 @@ function Spins.roll(data: Config.Data, kind: string, machine: number): (string, 
 	local key = Config.itemKey(machine, rarity, 1)
 	local bag = if kind == "Buddy" then data.Buddies else data.Aromas
 	bag[key] = (bag[key] or 0) + 1
+	if kind == "Buddy" then
+		Spins.discover(data, key)
+	end
 	return key, rarity
 end
 
@@ -86,6 +99,7 @@ function Spins.merge(data: Config.Data, key: string): (string?, string?)
 	data.Buddies[key] = if left > 0 then left else nil
 	local merged = Config.itemKey(machine, rarity, grade + 1)
 	data.Buddies[merged] = (data.Buddies[merged] or 0) + 1
+	Spins.discover(data, merged)
 
 	-- If the merge used up equipped ones, the new buddy takes their place.
 	local wasEquipped = false
@@ -139,6 +153,7 @@ function Spins.mergeAll(data: Config.Data): number
 					data.Buddies[key] = if left > 0 then left else nil
 					local result = Config.itemKey(machine, rarity, grade + 1)
 					data.Buddies[result] = (data.Buddies[result] or 0) + times
+					Spins.discover(data, result)
 					merged += times
 				end
 			end

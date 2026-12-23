@@ -75,6 +75,30 @@ function actions.equipall()
 	end
 	remotes.Request:FireServer("EquipAroma", (next(save.Aromas)))
 end
+function actions.book(scroll)
+	require(Players.LocalPlayer.PlayerScripts.Client.Panels).openBook()
+	for _, list in gui.MicrowaveHud.BuddiesPanel:GetChildren() do
+		if list:IsA("ScrollingFrame") then
+			task.wait(0.2)
+			list.CanvasPosition = Vector2.new(0, scroll or 0)
+		end
+	end
+end
+-- The phone layout at a small phone's size: how far down and right the left cluster reaches.
+function actions.phone(on)
+	local Hud = require(Players.LocalPlayer.PlayerScripts.Client.Hud)
+	Hud.layout(if on then Vector2.new(667, 375) else workspace.CurrentCamera.ViewportSize, on)
+	if not on then
+		return
+	end
+	task.wait(0.3)
+	local hud, right, bottom = gui.MicrowaveHud, 0, 0
+	for _, name in { "Upgrades", "Buddies", "Perks", "Daily", "Music" } do
+		local corner = hud[name].AbsolutePosition - hud.AbsolutePosition + hud[name].AbsoluteSize
+		right, bottom = math.max(right, corner.X), math.max(bottom, corner.Y)
+	end
+	ReplicatedStorage.PlaytestReport:FireServer("phone", string.format("%d %d", right, bottom))
+end
 function actions.autospin()
 	require(Players.LocalPlayer.PlayerScripts.Client.Panels).toggleAutoSpin()
 end
@@ -91,10 +115,15 @@ function actions.moment(wanted)
 					ReplicatedStorage.PlaytestReport:FireServer("moment", a .. " " .. seconds)
 				end
 			end)
-			task.wait(0.4)
+			task.wait(0.2)
 			print("[PLAYTEST] SHOT moment" .. a)
-			task.wait(Config.MOMENT_SECONDS[a] - Config.TIMER_TARGET - 0.4)
-			Moments.answer()
+			if a == "Timer" then
+				task.wait(Config.Moments.Timer.seconds - Config.TIMER_TARGET - 0.2)
+			end
+			for _ = 1, math.max(1, Config.Moments[a].taps) do
+				Moments.answer()
+				task.wait(0.12)
+			end
 		end
 	end)
 end
@@ -167,6 +196,16 @@ end
 function actions.hall()
 	camera(Vector3.new(-60, 14, -28), Vector3.new(20, 9, -28), 75)
 end
+function actions.view(from, to, fov)
+	camera(from, to, fov or 70)
+end
+function actions.poster(index)
+	for _, face in game:GetService("CollectionService"):GetTagged("Poster") do
+		if face:GetAttribute("Poster") == index then
+			camera((face.CFrame * CFrame.new(0, 0, -11)).Position, face.Position, 60)
+		end
+	end
+end
 function actions.board()
 	camera(Vector3.new(0, 11, -4), Vector3.new(0, 11, 25), 60)
 end
@@ -190,6 +229,9 @@ function actions.gallery()
 	place(Buddies.MysteryBox, -4, -6)
 	place(Buddies.Vending, -11, -9)
 	place(Buddies.SpiceRack, -18, -9)
+	for i, data in require(Shared.Models.Secrets) do
+		place(data, 10 - (i - 1) * 3, -10)
+	end
 	camera(Vector3.new(0, 211, -40), Vector3.new(0, 202, 0), 42)
 end
 ReplicatedStorage:WaitForChild("PlaytestCommand").OnClientEvent:Connect(function(action, ...)

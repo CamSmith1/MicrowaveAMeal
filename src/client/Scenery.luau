@@ -8,6 +8,7 @@ local Config = require(Shared.Config)
 local Format = require(Shared.Format)
 local ModelBuilder = require(Shared.ModelBuilder)
 local Props = require(Shared.Models.Buddies)
+local Posters = require(Shared.Posters)
 local Images = require(script.Parent.Images)
 
 local Scenery = {}
@@ -55,6 +56,57 @@ local function label(parent: Instance, position: UDim2, size: UDim2, content: st
 	return text
 end
 
+-- A sunburst, a piece of the game's own art and some advice.
+local function drawPoster(face: BasePart)
+	local poster = Posters[face:GetAttribute("Poster") :: number]
+	local gui = surface(face, Enum.NormalId.Front, 50)
+	gui.LightInfluence = 0.5
+	gui.ClipsDescendants = true
+	local paper = Instance.new("Frame")
+	paper.Size = UDim2.fromScale(1, 1)
+	paper.BackgroundColor3 = poster.paper
+	paper.BorderSizePixel = 0
+	paper.Parent = gui
+	for i = 0, 7 do
+		local ray = Instance.new("Frame")
+		ray.AnchorPoint = Vector2.new(0.5, 0.5)
+		ray.Position = UDim2.fromScale(0.5, 0.52)
+		ray.Size = UDim2.fromScale(0.94, 0.045)
+		ray.Rotation = i * 22.5
+		ray.BackgroundColor3 = poster.ray
+		ray.BorderSizePixel = 0
+		ray.Parent = paper
+	end
+	local disc = Instance.new("Frame")
+	disc.AnchorPoint = Vector2.new(0.5, 0.5)
+	disc.Position = UDim2.fromScale(0.5, 0.52)
+	disc.Size = UDim2.fromScale(0.72, 0.72)
+	disc.SizeConstraint = Enum.SizeConstraint.RelativeXX
+	disc.BackgroundColor3 = poster.ray
+	disc.Parent = paper
+	local round = Instance.new("UICorner")
+	round.CornerRadius = UDim.new(0.5, 0)
+	round.Parent = disc
+	local art = Instance.new("ImageLabel")
+	art.AnchorPoint = Vector2.new(0.5, 0.5)
+	art.Position = UDim2.fromScale(0.5, 0.5)
+	art.Size = UDim2.fromScale(0.9, 0.9)
+	art.BackgroundTransparency = 1
+	art.ScaleType = Enum.ScaleType.Fit
+	art.Parent = disc
+	Images.apply(art, poster.picture)
+	local function words(y: number, height: number, content: string, color: Color3)
+		local line = label(paper, UDim2.fromScale(0.07, y), UDim2.fromScale(0.86, height), content, color)
+		line.Font = Enum.Font.LuckiestGuy
+		local outline = Instance.new("UIStroke")
+		outline.Thickness = 5
+		outline.Color = Color3.fromRGB(46, 24, 18)
+		outline.Parent = line
+	end
+	words(0.045, 0.2, poster.top, Color3.fromRGB(255, 243, 219))
+	words(0.81, 0.14, poster.bottom, Color3.fromRGB(255, 205, 74))
+end
+
 type Board = { machine: number, title: TextLabel, odds: { TextLabel } }
 local boards: { Board } = {}
 
@@ -79,6 +131,8 @@ function Scenery.start(openSpin: (string, number) -> ())
 		picture.Parent = gui
 		Images.apply(picture, frame:GetAttribute("Image") :: string)
 	end)
+
+	onTagged("Poster", drawPoster)
 
 	onTagged("SpinMachine", function(block)
 		local kind, index = block:GetAttribute("Kind") :: string, block:GetAttribute("Machine") :: number

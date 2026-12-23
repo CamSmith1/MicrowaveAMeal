@@ -29,6 +29,8 @@ type Session = {
 	moment: Moment?, -- something to tap while waiting
 	nextMoment: number,
 	overloadEndsAt: number?,
+	secret: number, -- which secret dinner is on the plate, 0 for none
+	friends: { [Player]: boolean }, -- friends in this server
 	lastRequest: number,
 	canSpin: boolean,
 	dirty: boolean, -- the slower-changing part of the save needs sending
@@ -59,13 +61,51 @@ local world = World.build()
 local sessions: { [Player]: Session } = {}
 remotes.Parent = ReplicatedStorage
 
+-- Power Surge ----------------------------------------------------------------------
+-- Kept in workspace attributes so every client can show the same countdown.
+workspace:SetAttribute("SurgeEndsAt", 0)
+workspace:SetAttribute("SurgeMult", 1)
+workspace:SetAttribute("NextSurgeAt", workspace:GetServerTimeNow() + Config.SURGE_EVERY)
+
+local function stepSurge(now: number)
+	local endsAt = workspace:GetAttribute("SurgeEndsAt") :: number
+	if endsAt > 0 and now >= endsAt then
+		workspace:SetAttribute("SurgeEndsAt", 0)
+		workspace:SetAttribute("SurgeMult", 1)
+		workspace:SetAttribute("NextSurgeAt", now + Config.SURGE_EVERY)
+	elseif endsAt > 0 or now >= workspace:GetAttribute("NextSurgeAt") :: number then
+		local cooks = 0
+		for _, session in sessions do
+			cooks += if session.waiting then 1 else 0
+		end
+		workspace:SetAttribute("SurgeMult", Config.surgeMult(cooks))
+		if endsAt == 0 then
+			workspace:SetAttribute("SurgeEndsAt", now + Config.SURGE_SECONDS)
+		end
+	end
+end
+
+local function friendCount(session: Session): number
+	local count = 0
+	for _ in session.friends do
+		count += 1
+	end
+	return count
+end
+
+local function heatRate(session: Session): number
+	local data = session.data
+	return Config.heatPerSecond(data, Config.bestTier(data.Rebirths)) * Config.friendBoost(friendCount(session)) * workspace:GetAttribute("SurgeMult") :: number
+end
+
 -- Replication --------------------------------------------------------------------
 local function publish(session: Session)
 	local data, player = session.data, session.player
 	local cap = Config.levelCap(data.Rebirths)
 	player:SetAttribute("Level", data.Level)
 	player:SetAttribute("Heat", data.Heat)
-	player:SetAttribute("HeatRate", Config.heatPerSecond(data, Config.bestTier(data.Rebirths)))
+	player:SetAttribute("HeatRate", heatRate(session))
+	player:SetAttribute("Friends", friendCount(session))
 	player:SetAttribute("Flavour", Config.flavour(data))
 	player:SetAttribute("Tips", data.Tips)
 	player:SetAttribute("Rebirths", data.Rebirths)
@@ -86,6 +126,7 @@ local function publish(session: Session)
 	if session.kitchen then
 		session.kitchen.station:SetAttribute("Done", data.Level >= cap)
 		session.kitchen.station:SetAttribute("Progress", data.Level / cap)
+		session.kitchen.station:SetAttribute("Secret", session.secret)
 	end
 	if session.dirty then
 		session.dirty = false
@@ -114,11 +155,31 @@ local function addHeat(data: Config.Data, heat: number): number
 	return gained
 end
 
+local random = Random.new()
+
+-- Dinner is done, and very occasionally it is not dinner.
+local function rollSecret(session: Session)
+	if random:NextNumber() >= Config.SECRET_CHANCE then
+		return
+	end
+	local data, index = session.data, random:NextInteger(1, #Config.Secrets)
+	session.secret = index
+	data.Secrets[tostring(index)] = true
+	data.Forks += Config.SECRET_FORKS
+	session.dirty = true
+	Analytics.count(session.player, "SecretDinner", index)
+	notify(session, string.format("SECRET DINNER: %s! +%d Golden Fork", Config.Secrets[index], Config.SECRET_FORKS))
+	announceRemote:FireAllClients(string.format("%s opened the microwave and found: %s!", session.player.DisplayName, Config.Secrets[index]))
+end
+
 -- Heat earned by waiting: from standing there, or from a moment.
 local function earnHeat(session: Session, heat: number)
 	local data = session.data
 	if addHeat(data, heat) > 0 then
 		dingRemote:FireAllClients(session.player, data.Level)
+		if data.Level >= Config.levelCap(data.Rebirths) then
+			rollSecret(session)
+		end
 	end
 	if data.Level >= Config.FIRST_LEVELS then
 		Analytics.step(session.player, data, "Level 5")
@@ -126,7 +187,6 @@ local function earnHeat(session: Session, heat: number)
 end
 
 -- Moments ---------------------------------------------------------------------------------
-local random = Random.new()
 local function endMoment(session: Session)
 	if session.moment then
 		session.moment = nil
@@ -143,11 +203,11 @@ local function stepMoment(session: Session)
 		end
 	elseif moment then
 		-- A second of grace for an answer still on its way.
-		if os.clock() - moment.startedAt > Config.MOMENT_SECONDS[moment.kind] + 1 then
+		if os.clock() - moment.startedAt > Config.Moments[moment.kind].seconds + 1 then
 			endMoment(session)
 		end
 	elseif os.clock() >= session.nextMoment then
-		local kind = if random:NextNumber() < 0.5 then "Spark" else "Timer"
+		local kind = Config.MomentKinds[random:NextInteger(1, #Config.MomentKinds)]
 		session.moment = { kind = kind, startedAt = os.clock() }
 		momentRemote:FireClient(session.player, "Start", kind)
 	end
@@ -189,9 +249,13 @@ end
 
 local function releaseKitchen(session: Session)
 	stopWaiting(session)
+	for _, other in sessions do
+		other.friends[session.player] = nil
+	end
 	local kitchen = session.kitchen
 	if kitchen then
 		session.kitchen = nil
+		kitchen.station:SetAttribute("Secret", 0)
 		kitchen.owner = nil
 		World.setKitchen(kitchen, 1, nil)
 	end
@@ -371,6 +435,7 @@ local function finishOverload(session: Session)
 	data.Rebirths += 1
 	data.Forks += 1
 	data.Level = Config.startLevel(data)
+	session.secret = 0
 	data.Heat = 0
 	data.Tips = data.Tips * 0.05 * data.Perks.DeepPockets
 	data.HasMeal = false
@@ -454,7 +519,7 @@ function handlers.Spin(session, kind, index, amount)
 		notify(session, if count == 1 then "Not enough Tips for a spin." else "Not enough Tips for " .. count .. " spins.")
 	else
 		data.Tips -= machine.cost * count
-		local keys = {}
+		local keys, known = {}, Config.bookCount(data)
 		for i = 1, count do
 			local key, rarity = Spins.roll(data, kind :: string, index)
 			keys[i] = key
@@ -463,6 +528,10 @@ function handlers.Spin(session, kind, index, amount)
 			end
 		end
 		spinRemote:FireClient(session.player, kind, keys)
+		local new = Config.bookCount(data) - known
+		if new > 0 then
+			notify(session, string.format("%d new in your Buddy book: +%d%% Heat forever", new, math.round(new * Config.BOOK_BONUS * 100)))
+		end
 		if not data.Seen["First spin"] then
 			data.Seen["First spin"] = true
 			Analytics.count(session.player, "FirstSpin", data.Rebirths)
@@ -534,14 +603,18 @@ function handlers.Moment(session, left)
 	local shown = if type(left) == "number" then left else math.huge
 	local elapsed = os.clock() - moment.startedAt
 	local seconds, message = Config.momentReward(moment.kind, shown)
-	if moment.kind == "Timer" and not (math.abs(Config.MOMENT_SECONDS.Timer - shown - elapsed) <= 1) then
+	local rules = Config.Moments[moment.kind]
+	local possible = if moment.kind == "Timer"
+		then math.abs(rules.seconds - shown - elapsed) <= 1
+		else elapsed >= (rules.taps - 1) * Config.FASTEST_TAP
+	if not possible then
 		seconds, message = 0, "The microwave lost count."
 	end
 	session.moment = nil
 	endMoment(session)
 	momentRemote:FireClient(session.player, "Result", seconds, message)
 	if seconds > 0 then
-		earnHeat(session, seconds * Config.heatPerSecond(session.data, Config.bestTier(session.data.Rebirths)))
+		earnHeat(session, seconds * heatRate(session))
 	end
 end
 
@@ -612,6 +685,21 @@ local function checkPolicy(session: Session)
 	session.dirty = true
 end
 
+-- Friendship goes both ways, so one question covers a pair.
+local function findFriends(session: Session)
+	local player = session.player
+	for other, theirs in table.clone(sessions) do
+		if other ~= player then
+			local ok, friends = pcall(player.IsFriendsWithAsync, player, other.UserId)
+			if ok and friends and sessions[player] == session and sessions[other] == theirs then
+				session.friends[other] = true
+				theirs.friends[player] = true
+				notify(theirs, string.format("%s is here! +%d%% Heat together", player.DisplayName, Config.FRIEND_BONUS * 100))
+			end
+		end
+	end
+end
+
 -- Join and leave ------------------------------------------------------------------------------------------------
 local function makeLeaderstats(player: Player)
 	local folder = Instance.new("Folder")
@@ -666,6 +754,8 @@ local function onJoin(player: Player)
 		moment = nil,
 		nextMoment = 0,
 		overloadEndsAt = nil,
+		secret = 0,
+		friends = {},
 		lastRequest = 0,
 		canSpin = false,
 		dirty = true,
@@ -673,6 +763,9 @@ local function onJoin(player: Player)
 	}
 	sessions[player] = session
 	claimKitchen(session)
+	for key in session.data.Buddies do
+		Spins.discover(session.data, key) -- buddies from before the book existed
+	end
 	Analytics.join(player, session.data)
 	leftovers(session)
 	publish(session)
@@ -684,6 +777,7 @@ local function onJoin(player: Player)
 	task.spawn(checkPolicy, session)
 	task.spawn(checkPasses, session)
 	task.spawn(awardBadges, session)
+	task.spawn(findFriends, session)
 	task.spawn(Leaderboard.submit, player, session.data.Rebirths)
 end
 
@@ -717,7 +811,7 @@ local function step(session: Session, dt: number, now: number)
 		stopWaiting(session)
 	end
 	if session.waiting then
-		earnHeat(session, Config.heatPerSecond(data, Config.bestTier(data.Rebirths)) * dt)
+		earnHeat(session, heatRate(session) * dt)
 		stepMoment(session)
 		local speed = autoServeSpeed(data)
 		if speed > 0 then
@@ -749,6 +843,7 @@ end)
 while true do
 	local dt = task.wait(Config.TICK)
 	local now = workspace:GetServerTimeNow()
+	stepSurge(now)
 	for _, session in table.clone(sessions) do
 		step(session, dt, now)
 		publish(session)
