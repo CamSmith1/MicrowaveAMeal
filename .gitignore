@@ -1,0 +1,4 @@
+tools/node_modules/
+*.rbxl
+*.rbxlx
+assets/prompts/*.log

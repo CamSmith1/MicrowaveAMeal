@@ -1,0 +1,10 @@
+-- Shortens every timer so one playtest can see the whole loop.
+return function(Config)
+	for _, point in Config.Density do
+		point[2] = point[2] / 100
+	end
+	Config.FIRST_LEVEL_HEAT = 8
+	Config.SERVE_SECONDS = 0.55
+	Config.MYSTERY_RUNS = 0.5
+	Config.Machines[1].cost = 2
+end

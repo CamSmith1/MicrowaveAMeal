@@ -1,0 +1,30 @@
+{
+  "name": "Microwave-a-Meal-Test",
+  "tree": {
+    "$className": "DataModel",
+    "Workspace": { "$className": "Workspace", "$attributes": { "MicrowaveMealTest": true } },
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "Shared": { "$path": "src/shared" },
+      "FastForward": { "$path": "tests/FastForward.luau" }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "Server": { "$path": "src/server" },
+      "Playtest": { "$path": "tests/Playtest.server.luau" }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "$properties": { "CameraMaxZoomDistance": 45 },
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "Client": { "$path": "src/client" },
+        "PlaytestClient": { "$path": "tests/PlaytestClient.client.luau" }
+      }
+    },
+    "Lighting": {
+      "$className": "Lighting",
+      "$properties": { "Ambient": [0.4, 0.37, 0.35], "OutdoorAmbient": [0.48, 0.45, 0.43], "Brightness": 0.95, "ClockTime": 15.5 }
+    }
+  }
+}

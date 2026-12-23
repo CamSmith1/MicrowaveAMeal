@@ -1,0 +1,239 @@
+--!strict
+-- The always-on screen: Heat bar, money, run counter, Overload checklist and messages.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage.Shared
+local Config = require(Shared.Config)
+local Format = require(Shared.Format)
+local Foods = require(Shared.Models.Foods)
+local Images = require(script.Parent.Images)
+local Progress = require(script.Parent.Progress)
+local Ui = require(script.Parent.Ui)
+
+local make, text, icon = Ui.make, Ui.text, Ui.icon
+local player = Players.LocalPlayer
+local Hud = {}
+
+local WAITING_LINES = {
+	"Hmmmmmmmmmmmmm.",
+	"It goes round. It goes round again.",
+	"Do not open the door early.",
+	"You could be doing anything. You chose this.",
+	"The middle is still frozen. It is always frozen.",
+	"Stare harder. It helps.",
+	"Smells like progress.",
+	"This is the game. You are winning.",
+}
+
+local gui = make("ScreenGui", {
+	Name = "MicrowaveHud",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = player:WaitForChild("PlayerGui"),
+})
+Hud.gui = gui
+local scale = make("UIScale", { Parent = gui })
+local function rescale()
+	local size = workspace.CurrentCamera.ViewportSize
+	scale.Scale = math.clamp(math.min(size.X / 1280, size.Y / 720), 0.5, 1.4)
+end
+rescale()
+workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(rescale)
+
+-- Top: hint and run counter --------------------------------------------------------
+local hint = text({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.fromOffset(620, 30), TextColor3 = Ui.WHITE, Text = "", Parent = gui })
+make("UIStroke", { Thickness = 2.5, Color = Ui.BROWN, Parent = hint })
+
+local runPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 52), Size = UDim2.fromOffset(400, 52), BackgroundColor3 = Ui.RED, Visible = false, Parent = gui }, { Ui.round(26), Ui.border(4) })
+icon("icon_rush", { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset(-12, -7), Parent = runPill })
+local runText = text({ Size = UDim2.new(1, -78, 1, -18), Position = UDim2.fromOffset(58, 9), TextColor3 = Ui.WHITE, Text = "", Parent = runPill })
+
+-- Left: currencies and menu buttons ----------------------------------------------------
+local function pill(iconName: string, y: number): TextLabel
+	local frame = make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, y), Size = UDim2.fromOffset(180, 48), BackgroundColor3 = Ui.CREAM, Parent = gui }, { Ui.round(24), Ui.border(4) })
+	icon(iconName, { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset(-14, -9), Parent = frame })
+	return Ui.left({ Size = UDim2.new(1, -66, 1, -14), Position = UDim2.fromOffset(54, 7), Text = "0", Parent = frame })
+end
+local tipsText = pill("icon_tips", -150)
+local forksText = pill("icon_fork", -90)
+
+local dots: { [string]: Frame } = {}
+local function menuButton(name: string, label: string, iconName: string, y: number, color: Color3)
+	local button = Ui.button({ Name = name, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, y), Size = UDim2.fromOffset(180, 50), BackgroundColor3 = color, Text = "", Parent = gui }, function()
+		Hud.openPanel(name)
+	end)
+	icon(iconName, { Size = UDim2.fromOffset(58, 58), Position = UDim2.fromOffset(-10, -5), Parent = button })
+	text({ Size = UDim2.new(1, -62, 1, -20), Position = UDim2.fromOffset(52, 10), TextColor3 = Ui.WHITE, Text = label, Parent = button })
+	dots[name] = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4, 0, 4), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Ui.RED, Visible = false, Parent = button }, { Ui.round(9), Ui.border(3) })
+end
+Hud.openPanel = function(_name: string) end
+menuButton("Upgrades", "UPGRADES", "icon_upgrades", -24, Ui.ORANGE)
+menuButton("Buddies", "BUDDIES", "buddy_3", 36, Ui.PURPLE)
+menuButton("Perks", "FORK PERKS", "icon_fork", 96, Color3.fromRGB(222, 158, 30))
+
+-- Music switch
+Hud.toggleMusic = function() end
+local music = Ui.button({ Name = "Music", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, 156), Size = UDim2.fromOffset(180, 44), BackgroundColor3 = Color3.fromRGB(58, 150, 146), Text = "", Parent = gui }, function()
+	Hud.toggleMusic()
+end)
+icon("icon_music", { Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(-8, -5), Parent = music })
+local musicText = text({ Size = UDim2.new(1, -62, 1, -18), Position = UDim2.fromOffset(52, 9), TextColor3 = Ui.WHITE, Text = "", Parent = music })
+function Hud.setMusic(on: boolean)
+	musicText.Text = if on then "MUSIC ON" else "MUSIC OFF"
+	music.BackgroundColor3 = if on then Color3.fromRGB(58, 150, 146) else Ui.GREY
+end
+
+function Hud.setDot(name: string, visible: boolean)
+	dots[name].Visible = visible
+end
+
+-- Right: what the next Overload needs ----------------------------------------------------------
+local overload = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -24, 0.5, 0), Size = UDim2.fromOffset(236, 138), BackgroundColor3 = Ui.CREAM, Parent = gui }, { Ui.round(20), Ui.border(4) })
+icon("icon_overload", { Size = UDim2.fromOffset(64, 64), Position = UDim2.fromOffset(-20, -22), Parent = overload })
+local overloadTitle = text({ Position = UDim2.fromOffset(46, 10), Size = UDim2.new(1, -58, 0, 26), Text = "", Parent = overload })
+local levelNeed = Ui.left({ Position = UDim2.fromOffset(18, 44), Size = UDim2.new(1, -32, 0, 22), Text = "", Parent = overload })
+local mealNeed = Ui.left({ Position = UDim2.fromOffset(18, 70), Size = UDim2.new(1, -32, 0, 22), Text = "", Parent = overload })
+local overloadNote = Ui.left({ Position = UDim2.fromOffset(18, 100), Size = UDim2.new(1, -32, 0, 20), TextColor3 = Ui.SOFT, Text = "", Parent = overload })
+
+-- Bottom: Heat bar --------------------------------------------------------------------------------
+local panel = make("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -14), Size = UDim2.fromOffset(620, 104), BackgroundColor3 = Ui.CREAM, Parent = gui }, { Ui.round(22), Ui.border(4) })
+local foodIcon = icon("food_1", { Size = UDim2.fromOffset(120, 120), Position = UDim2.fromOffset(-22, -20), Parent = panel })
+local levelText = Ui.left({ Position = UDim2.fromOffset(106, 8), Size = UDim2.fromOffset(310, 24), Text = "", Parent = panel })
+local flavourText = text({ AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -46, 0, 8), Size = UDim2.fromOffset(150, 24), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = Ui.RED, Text = "", Parent = panel })
+icon("icon_flavour", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 2), Size = UDim2.fromOffset(34, 34), Parent = panel })
+local bar = make("Frame", { Position = UDim2.fromOffset(106, 38), Size = UDim2.fromOffset(498, 32), BackgroundColor3 = Color3.fromRGB(110, 74, 56), ClipsDescendants = true, Parent = panel }, { Ui.round(16) })
+local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Ui.WHITE, Parent = bar }, { Ui.round(16), make("UIGradient", { Color = ColorSequence.new(Ui.YELLOW, Ui.RED) }) })
+local barText = text({ Size = UDim2.new(1, 0, 1, -8), Position = UDim2.fromOffset(0, 4), TextColor3 = Ui.WHITE, ZIndex = 3, Text = "", Parent = bar })
+icon("icon_heat", { Size = UDim2.fromOffset(46, 46), Position = UDim2.fromOffset(92, 30), ZIndex = 4, Parent = panel })
+local rateText = text({ Position = UDim2.fromOffset(106, 76), Size = UDim2.fromOffset(498, 20), TextColor3 = Ui.SOFT, Text = "", Parent = panel })
+
+Hud.goAgain = function() end
+local again = Ui.button({ AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -138), Size = UDim2.fromOffset(300, 60), BackgroundColor3 = Ui.GREEN, TextSize = 30, Text = "SERVE AGAIN", Visible = false, Parent = gui }, function()
+	Hud.goAgain()
+end)
+
+-- Messages ---------------------------------------------------------------------------------------------
+-- An open menu fills the middle of the screen, so messages move below it.
+Hud.menuOpen = false
+local toastSerial = 0
+local toast = text({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.33), Size = UDim2.fromOffset(700, 50), TextColor3 = Ui.YELLOW, Text = "", Visible = false, ZIndex = 40, Parent = gui })
+make("UIStroke", { Thickness = 4, Color = Ui.BROWN, Parent = toast })
+local toastScale = make("UIScale", { Parent = toast })
+local toastStar = icon("icon_level", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 0), Size = UDim2.fromOffset(80, 80), Visible = false, ZIndex = 40, Parent = toast })
+
+function Hud.toast(message: string, color: Color3?, seconds: number?, star: boolean?)
+	toastSerial += 1
+	local serial = toastSerial
+	toast.Text = message
+	toast.TextColor3 = color or Ui.YELLOW
+	toast.Visible = true
+	toast.Position = if Hud.menuOpen then UDim2.new(0.5, 0, 1, -150) else UDim2.fromScale(0.5, 0.33)
+	toastStar.Visible = (star or false) and not Hud.menuOpen
+	toastScale.Scale = 0.4
+	TweenService:Create(toastScale, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	task.delay(seconds or 1.8, function()
+		if serial == toastSerial then
+			toast.Visible = false
+		end
+	end)
+end
+
+function Hud.flash()
+	local flash = make("Frame", { Size = UDim2.fromScale(3, 3), Position = UDim2.fromScale(-1, -1), BackgroundColor3 = Color3.fromRGB(255, 240, 200), ZIndex = 50, Parent = gui })
+	local tween = TweenService:Create(flash, TweenInfo.new(0.9), { BackgroundTransparency = 1 })
+	tween.Completed:Once(function()
+		flash:Destroy()
+	end)
+	tween:Play()
+end
+
+function Hud.intro()
+	local logo = icon("logo", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.4), Size = UDim2.fromOffset(560, 380), ZIndex = 60, Parent = gui })
+	local logoScale = make("UIScale", { Scale = 0.2, Parent = logo })
+	TweenService:Create(logoScale, TweenInfo.new(0.7, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	task.delay(3, function()
+		local out = TweenService:Create(logoScale, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.In), { Scale = 0 })
+		out.Completed:Once(function()
+			logo:Destroy()
+		end)
+		out:Play()
+	end)
+end
+
+function Hud.showRun(n: number, pleased: boolean, total: number)
+	runText.Text = if pleased
+		then string.format("Served %d  |  +%s Tips", n, Format.number(total))
+		else string.format("Run over: %d served, +%s Tips", n - 1, Format.number(total))
+end
+
+-- Refresh ---------------------------------------------------------------------------------------------------
+local function get(name: string): any
+	return player:GetAttribute(name)
+end
+
+local shownFood = 1
+function Hud.update()
+	local level = get("Level")
+	if not level then
+		hint.Text = "Plugging in the microwaves..."
+		return
+	end
+	local rebirths, tips, rate = get("Rebirths"), get("Tips"), get("HeatRate")
+	local cap = Config.levelCap(rebirths)
+	local atCap = level >= cap
+	local waiting, serving, over, hasMeal = get("Waiting"), get("Serving"), get("RunOver"), get("HasMeal")
+	local cost = Config.mysteryCost(rebirths)
+
+	if get("Overloading") then
+		hint.Text = "FULL POWER. Stand back. Or don't."
+	elseif serving then
+		hint.Text = "Green bubbles can be pleased. White ones are too picky."
+	elseif over then
+		hint.Text = "Too picky! Raise your Flavour, or go again."
+	elseif atCap then
+		hint.Text = if hasMeal
+			then "Take the Mystery Meal to the purple Overload chamber."
+			elseif tips >= cost then "Buy the Mystery Meal in the Overload chamber."
+			else "Max level! Earn Tips at the Dinner Rush for a Mystery Meal."
+	elseif rebirths == 0 and level >= Config.FIRST_LEVELS and not get("RushDone") then
+		hint.Text = "You have some Flavour now. Step behind the Dinner Rush counter!"
+	elseif waiting then
+		hint.Text = WAITING_LINES[math.floor(workspace:GetServerTimeNow() / 7) % #WAITING_LINES + 1]
+	else
+		hint.Text = if get("Kitchen") then "Walk up to your microwave and wait for dinner." else "Every kitchen is taken. You're next in line."
+	end
+
+	runPill.Visible = serving or over
+	again.Visible = over and not Hud.menuOpen
+	tipsText.Text = Format.number(tips)
+	forksText.Text = Format.number(get("Forks"))
+
+	local foodIndex = Progress.foodIndex(level / cap)
+	if foodIndex ~= shownFood then
+		shownFood = foodIndex
+		Images.apply(foodIcon, "food_" .. foodIndex)
+	end
+	levelText.Text = string.format("Lv %d/%d  %s", level, cap, Foods.Foods[foodIndex].Name)
+	flavourText.Text = "Flavour " .. Format.number(get("Flavour"))
+	if atCap then
+		fill.Size = UDim2.fromScale(1, 1)
+		barText.Text = "DONE"
+	else
+		local need = Config.heatForLevel(rebirths, level)
+		fill.Size = UDim2.fromScale(math.clamp(get("Heat") / need, 0, 1), 1)
+		barText.Text = string.format("%s / %s Heat  (%s)", Format.number(get("Heat")), Format.number(need), Format.clock(Progress.secondsLeft(player)))
+	end
+	rateText.Text = string.format("%s  |  %s Heat/s  |  %s (x%.1f)", Config.Tiers[get("Room")].name, Format.number(rate), Config.rebirthText(rebirths), Config.rebirthBonus(rebirths))
+
+	overloadTitle.Text = "OVERLOAD " .. (rebirths + 1)
+	levelNeed.Text = (if atCap then "✔ " else "• ") .. string.format("Level %d/%d", level, cap)
+	levelNeed.TextColor3 = if atCap then Ui.GREEN else Ui.BROWN
+	mealNeed.Text = if hasMeal then "✔ Mystery Meal" else "• Meal: " .. Format.number(cost) .. " Tips"
+	mealNeed.TextColor3 = if hasMeal then Ui.GREEN else Ui.BROWN
+	local nextTier = Config.Tiers[Config.bestTier(rebirths) + 1]
+	overloadNote.Text = if nextTier then string.format("%s at %s", nextTier.name, Config.rebirthText(nextTier.rebirths)) else "+10% Heat and Flavour"
+end
+
+return Hud

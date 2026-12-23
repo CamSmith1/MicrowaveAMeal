@@ -1,0 +1,620 @@
+--!strict
+-- The server owns every number. Clients may only press prompts and send the requests below.
+local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+local PolicyService = game:GetService("PolicyService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Config = require(ReplicatedStorage.Shared.Config)
+local Saves = require(script.Saves)
+local Spins = require(script.Spins)
+local World = require(script.World)
+
+local REQUEST_COOLDOWN = 0.12
+
+type Run = { n: number, tips: number, clock: number, auto: boolean, pause: number }
+type Session = {
+	player: Player,
+	profile: any,
+	data: Config.Data,
+	kitchen: World.Kitchen?,
+	waiting: boolean,
+	run: Run?, -- a run at the counter, or an Auto-Serve run while waiting
+	runOver: boolean, -- the last counter run ended and the player has not left or pressed Go Again
+	overloadEndsAt: number?,
+	lastRequest: number,
+	canSpin: boolean,
+	dirty: boolean, -- the slower-changing part of the save needs sending
+	leaderstats: { Rebirths: IntValue, Level: IntValue },
+}
+
+local remotes = Instance.new("Folder")
+remotes.Name = "Remotes"
+local function remote(name: string): RemoteEvent
+	local event = Instance.new("RemoteEvent")
+	event.Name = name
+	event.Parent = remotes
+	return event
+end
+local requestRemote = remote("Request")
+local profileRemote = remote("Profile") -- upgrades, perks, inventory
+local notifyRemote = remote("Notify") -- text for one player
+local announceRemote = remote("Announce") -- text for the whole server
+local dingRemote = remote("Ding") -- level ups
+local servedRemote = remote("Served") -- one customer of your run
+local spinRemote = remote("SpinResult")
+local overloadRemote = remote("Overloaded")
+local homeRemote = remote("Home") -- you were just placed in front of your kitchen
+local makeoverRemote = remote("Makeover") -- a kitchen turned into its next tier
+
+local world = World.build()
+local sessions: { [Player]: Session } = {}
+remotes.Parent = ReplicatedStorage
+
+-- Replication --------------------------------------------------------------------
+local function publish(session: Session)
+	local data, player = session.data, session.player
+	local cap = Config.levelCap(data.Rebirths)
+	player:SetAttribute("Level", data.Level)
+	player:SetAttribute("Heat", data.Heat)
+	player:SetAttribute("HeatRate", Config.heatPerSecond(data, Config.bestTier(data.Rebirths)))
+	player:SetAttribute("Flavour", Config.flavour(data))
+	player:SetAttribute("Tips", data.Tips)
+	player:SetAttribute("Rebirths", data.Rebirths)
+	player:SetAttribute("Forks", data.Forks)
+	player:SetAttribute("HasMeal", data.HasMeal)
+	player:SetAttribute("RushDone", data.RushDone)
+	player:SetAttribute("Waiting", session.waiting)
+	player:SetAttribute("Room", Config.bestTier(data.Rebirths))
+	player:SetAttribute("Kitchen", if session.kitchen then session.kitchen.index else nil)
+	player:SetAttribute("Overloading", session.overloadEndsAt ~= nil)
+	player:SetAttribute("Serving", session.run ~= nil and not session.run.auto)
+	player:SetAttribute("RunOver", session.runOver)
+	player:SetAttribute("Equipped", table.concat(data.Equipped, ","))
+	player:SetAttribute("Aroma", data.Aroma)
+	session.leaderstats.Rebirths.Value = data.Rebirths
+	session.leaderstats.Level.Value = data.Level
+
+	if session.kitchen then
+		session.kitchen.station:SetAttribute("Done", data.Level >= cap)
+		session.kitchen.station:SetAttribute("Progress", data.Level / cap)
+	end
+	if session.dirty then
+		session.dirty = false
+		profileRemote:FireClient(player, data, session.canSpin)
+	end
+end
+
+local function notify(session: Session, text: string)
+	notifyRemote:FireClient(session.player, text)
+end
+
+-- Heat and levels -------------------------------------------------------------------
+local function addHeat(data: Config.Data, heat: number): number
+	local cap, gained = Config.levelCap(data.Rebirths), 0
+	if data.Level < cap then
+		data.Heat += heat
+		while data.Level < cap and data.Heat >= Config.heatForLevel(data.Rebirths, data.Level) do
+			data.Heat -= Config.heatForLevel(data.Rebirths, data.Level)
+			data.Level += 1
+			gained += 1
+		end
+	end
+	if data.Level >= cap then
+		data.Heat = 0
+	end
+	return gained
+end
+
+-- Kitchens ------------------------------------------------------------------------------
+local function rootOf(player: Player): BasePart?
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not character or not humanoid or humanoid.Health <= 0 then
+		return nil
+	end
+	return character:FindFirstChild("HumanoidRootPart") :: BasePart?
+end
+
+local function stopWaiting(session: Session)
+	session.waiting = false
+	if session.run and session.run.auto then
+		session.run = nil
+	end
+	local kitchen = session.kitchen
+	if kitchen then
+		kitchen.station:SetAttribute("OccupantId", 0)
+		kitchen.prompt.Enabled = true
+	end
+end
+
+local function claimKitchen(session: Session)
+	for _, kitchen in world.kitchens do
+		if not kitchen.owner then
+			kitchen.owner = session.player
+			session.kitchen = kitchen
+			World.setKitchen(kitchen, Config.bestTier(session.data.Rebirths), session.player.DisplayName)
+			return
+		end
+	end
+end
+
+local function releaseKitchen(session: Session)
+	stopWaiting(session)
+	local kitchen = session.kitchen
+	if kitchen then
+		session.kitchen = nil
+		kitchen.owner = nil
+		World.setKitchen(kitchen, 1, nil)
+	end
+end
+
+-- On the walkway in front of their own kitchen, looking in.
+local function sendHome(session: Session)
+	local character, kitchen = session.player.Character, session.kitchen
+	local root = rootOf(session.player)
+	if character and kitchen and root then
+		character:PivotTo(kitchen.cframe * CFrame.new(0, 3.4, -Config.KITCHEN_SIZE.Z / 2 - 5) * CFrame.Angles(0, math.pi, 0))
+		root.AssemblyLinearVelocity = Vector3.zero
+		homeRemote:FireClient(session.player, kitchen.index)
+	end
+end
+
+local function startWaiting(player: Player, kitchen: World.Kitchen)
+	local session, root = sessions[player], rootOf(player)
+	if not session or not root or session.waiting or session.overloadEndsAt then
+		return
+	end
+	if session.kitchen ~= kitchen then
+		notify(session, "That dinner belongs to someone else. Yours is in your own kitchen.")
+		return
+	end
+	session.waiting = true
+	local height = root.Position.Y - Config.FLOOR_Y
+	local character = player.Character :: Model
+	character:PivotTo(kitchen.home * Config.STAND * CFrame.new(0, height, 0))
+	root.AssemblyLinearVelocity = Vector3.zero
+	kitchen.station:SetAttribute("OccupantId", player.UserId)
+	kitchen.prompt.Enabled = false
+end
+
+for _, kitchen in world.kitchens do
+	kitchen.prompt.Triggered:Connect(function(player)
+		startWaiting(player, kitchen)
+	end)
+end
+
+local function stillWaiting(session: Session): boolean
+	local kitchen, root = session.kitchen, rootOf(session.player)
+	if not kitchen or not root then
+		return false
+	end
+	local offset = root.Position - (kitchen.home * Config.STAND).Position
+	return Vector2.new(offset.X, offset.Z).Magnitude <= Config.LEAVE_DISTANCE and math.abs(offset.Y) < 15
+end
+
+-- New tier: bring the player home to watch their kitchen change.
+local MAKEOVER_DELAY = 3
+local function makeover(session: Session, tier: number)
+	task.wait(MAKEOVER_DELAY)
+	local kitchen = session.kitchen
+	if sessions[session.player] ~= session or not kitchen then
+		return
+	end
+	stopWaiting(session)
+	sendHome(session)
+	task.wait(1)
+	if session.kitchen == kitchen and kitchen.owner == session.player then
+		World.setKitchen(kitchen, tier, session.player.DisplayName)
+		makeoverRemote:FireAllClients(kitchen.index, tier, session.player)
+	end
+end
+
+-- Dinner Rush -----------------------------------------------------------------------------
+local serveFrame = Config.Diner.cframe * CFrame.new(Config.SERVE_CENTRE)
+local function atCounter(session: Session): boolean
+	local root = rootOf(session.player)
+	if not root then
+		return false
+	end
+	local offset = serveFrame:PointToObjectSpace(root.Position)
+	return math.abs(offset.X) <= Config.SERVE_SIZE.X / 2 and math.abs(offset.Z) <= Config.SERVE_SIZE.Z / 2 and math.abs(offset.Y) < 12
+end
+
+local function newRun(auto: boolean): Run
+	return { n = 0, tips = 0, clock = 0, auto = auto, pause = 0 }
+end
+
+-- One customer at a time until one is pickier than your Flavour.
+local function stepRun(session: Session, run: Run, dt: number)
+	local data = session.data
+	if run.pause > 0 then
+		run.pause -= dt
+		return
+	end
+	run.clock += dt
+	if run.clock < Config.serveSeconds(data) then
+		return
+	end
+	run.clock -= Config.serveSeconds(data)
+	run.n += 1
+	local pleased = Config.flavour(data) >= Config.pickiness(run.n)
+	local tips = 0
+	if pleased then
+		tips = Config.tips(run.n, Config.tipBoost(data))
+		run.tips += tips
+		data.Tips += tips
+	end
+	servedRemote:FireClient(session.player, run.n, pleased, tips, run.tips, run.auto)
+	if not pleased then
+		if run.auto then
+			session.run = newRun(true)
+			session.run.pause = Config.AUTO_SERVE_PAUSE
+		else
+			data.RushDone = true
+			session.run = nil
+			session.runOver = true
+		end
+	end
+end
+
+local function autoServeSpeed(data: Config.Data): number
+	if data.Passes.AutoServe then
+		return 1
+	end
+	return if data.Rebirths >= Config.FREE_AUTO_SERVE_REBIRTH then Config.FREE_AUTO_SERVE_SPEED else 0
+end
+
+-- Overload ------------------------------------------------------------------------------------
+local function buyMeal(session: Session)
+	local data = session.data
+	if data.HasMeal then
+		notify(session, "You already have this rebirth's Mystery Meal.")
+		return
+	end
+	local cost = Config.mysteryCost(data.Rebirths)
+	if data.Tips < cost then
+		notify(session, "Not enough Tips. Run the Dinner Rush!")
+		return
+	end
+	data.Tips -= cost
+	data.HasMeal = true
+	notify(session, "Mystery Meal bought. Do not ask what is in it.")
+end
+
+local function startOverload(session: Session)
+	local data = session.data
+	if session.overloadEndsAt then
+		return
+	end
+	if data.Level < Config.levelCap(data.Rebirths) then
+		notify(session, "Reach max level first: " .. data.Level .. "/" .. Config.levelCap(data.Rebirths))
+	elseif not data.HasMeal then
+		notify(session, "You need this rebirth's Mystery Meal.")
+	else
+		session.overloadEndsAt = workspace:GetServerTimeNow() + Config.OVERLOAD_SECONDS
+		overloadRemote:FireAllClients("Start", session.player, Config.bestTier(data.Rebirths))
+	end
+end
+
+-- The whole rebirth is one change with no yields, so a save can never catch it half done.
+local function finishOverload(session: Session)
+	local data = session.data
+	session.overloadEndsAt = nil
+	local oldTier = Config.bestTier(data.Rebirths)
+	data.Rebirths += 1
+	data.Forks += 1
+	data.Level = Config.startLevel(data)
+	data.Heat = 0
+	data.Tips = data.Tips * 0.05 * data.Perks.DeepPockets
+	data.HasMeal = false
+	for id in data.Upgrades do
+		data.Upgrades[id] = 0
+	end
+	session.dirty = true
+	session.profile:Save()
+
+	local newTier = Config.bestTier(data.Rebirths)
+	overloadRemote:FireAllClients("Boom", session.player, oldTier, newTier)
+	if newTier > oldTier then
+		announceRemote:FireAllClients(string.format("%s's kitchen turned into: %s!", session.player.DisplayName, Config.Tiers[newTier].name))
+		task.spawn(makeover, session, newTier)
+	end
+end
+
+world.mealPrompt.Triggered:Connect(function(player)
+	local session = sessions[player]
+	if session then
+		buyMeal(session)
+	end
+end)
+world.dialPrompt.Triggered:Connect(function(player)
+	local session = sessions[player]
+	if session then
+		startOverload(session)
+	end
+end)
+
+-- Requests -------------------------------------------------------------------------------------------
+local handlers: { [string]: (Session, unknown, unknown) -> () } = {}
+
+function handlers.Upgrade(session, id)
+	local data = session.data
+	local upgrade = if type(id) == "string" then Config.UpgradeById[id] else nil
+	if not upgrade then
+		return
+	end
+	local owned = data.Upgrades[upgrade.id]
+	local cost = Config.upgradeCost(upgrade.id, owned, data.Rebirths)
+	if owned < upgrade.max and data.Tips >= cost then
+		data.Tips -= cost
+		data.Upgrades[upgrade.id] = owned + 1
+	end
+end
+
+function handlers.Perk(session, id)
+	local data = session.data
+	local perk = if type(id) == "string" then Config.PerkById[id] else nil
+	if not perk then
+		return
+	end
+	local owned = data.Perks[perk.id]
+	local cost = perk.costs[owned + 1]
+	if cost and data.Forks >= cost then
+		data.Forks -= cost
+		data.Perks[perk.id] = owned + 1
+	end
+end
+
+function handlers.Spin(session, kind, index)
+	local data = session.data
+	if (kind ~= "Buddy" and kind ~= "Aroma") or type(index) ~= "number" then
+		return
+	end
+	local machine = Config.Machines[index]
+	if not machine then
+		return
+	end
+	if not session.canSpin then
+		notify(session, "Spins are not available in your region.")
+	elseif data.Rebirths < machine.rebirths then
+		notify(session, string.format("%s opens at %d rebirths.", machine.name, machine.rebirths))
+	elseif data.Tips < machine.cost then
+		notify(session, "Not enough Tips for a spin.")
+	else
+		data.Tips -= machine.cost
+		local key, rarity = Spins.roll(data, kind :: string, index)
+		spinRemote:FireClient(session.player, kind, key)
+		if rarity >= 5 then
+			announceRemote:FireAllClients(string.format("%s spun a %s %s!", session.player.DisplayName, Config.Rarities[rarity].name, Config.itemName(kind :: string, key)))
+		end
+	end
+end
+
+function handlers.EquipBuddy(session, key)
+	if type(key) == "string" and Config.parseItem(key) then
+		local problem = Spins.equipBuddy(session.data, key)
+		if problem then
+			notify(session, problem)
+		end
+	end
+end
+
+function handlers.UnequipBuddy(session, key)
+	if type(key) == "string" then
+		Spins.unequipBuddy(session.data, key)
+	end
+end
+
+function handlers.EquipAroma(session, key)
+	if type(key) == "string" and Config.parseItem(key) then
+		Spins.equipAroma(session.data, key)
+	end
+end
+
+function handlers.Merge(session, key)
+	if type(key) == "string" and Config.parseItem(key) then
+		local merged, problem = Spins.merge(session.data, key)
+		notify(session, if merged then "Merged into a " .. Config.itemName("Buddy", merged) .. "!" else problem :: string)
+	end
+end
+
+function handlers.Music(session)
+	session.data.MusicOff = not session.data.MusicOff
+end
+
+function handlers.GoAgain(session)
+	session.runOver = false
+end
+
+requestRemote.OnServerEvent:Connect(function(player: Player, action: unknown, a: unknown, b: unknown)
+	local session = sessions[player]
+	local handler = if type(action) == "string" then handlers[action] else nil
+	if not session or not handler or os.clock() - session.lastRequest < REQUEST_COOLDOWN then
+		return
+	end
+	session.lastRequest = os.clock()
+	handler(session, a, b)
+	session.dirty = true
+	publish(session)
+end)
+
+-- Game passes: written to the save first, and the save is what grants the boost ----------------------------
+local function recordPass(session: Session, id: string)
+	if not session.data.Passes[id] then
+		session.data.Passes[id] = true
+		session.dirty = true
+		session.profile:Save()
+	end
+end
+
+local function checkPasses(session: Session)
+	for _, pass in Config.Passes do
+		if pass.assetId ~= 0 then
+			local ok, owns = pcall(MarketplaceService.UserOwnsGamePassAsync, MarketplaceService, session.player.UserId, pass.assetId)
+			if ok and owns and sessions[session.player] == session then
+				recordPass(session, pass.id)
+			end
+		end
+	end
+end
+
+MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, assetId, purchased)
+	local session = sessions[player]
+	if not session or not purchased then
+		return
+	end
+	for _, pass in Config.Passes do
+		if pass.assetId == assetId and assetId ~= 0 then
+			recordPass(session, pass.id)
+		end
+	end
+end)
+
+-- Random items are off for players whose region bars them; an unknown answer counts as barred.
+local function checkPolicy(session: Session)
+	for attempt = 1, 3 do
+		local ok, policy = pcall(PolicyService.GetPolicyInfoForPlayerAsync, PolicyService, session.player)
+		if ok then
+			session.canSpin = not policy.ArePaidRandomItemsRestricted
+			session.dirty = true
+			return
+		end
+		task.wait(attempt * 2)
+	end
+	session.canSpin = RunService:IsStudio()
+	session.dirty = true
+end
+
+-- Join and leave ------------------------------------------------------------------------------------------------
+local function makeLeaderstats(player: Player)
+	local folder = Instance.new("Folder")
+	folder.Name = "leaderstats"
+	local rebirths = Instance.new("IntValue")
+	rebirths.Name = "Rebirths"
+	rebirths.Parent = folder
+	local level = Instance.new("IntValue")
+	level.Name = "Level"
+	level.Parent = folder
+	folder.Parent = player
+	return { Rebirths = rebirths, Level = level }
+end
+
+local function leftovers(session: Session)
+	local data = session.data
+	local away = if data.LastSeen > 0 then os.time() - data.LastSeen else 0
+	data.LastSeen = os.time()
+	if away < 60 then
+		return
+	end
+	local rate = Config.heatPerSecond(data, Config.bestTier(data.Rebirths))
+	local levels = addHeat(data, rate * Config.offlineSeconds(data, away))
+	if levels > 0 then
+		notify(session, string.format("Leftovers! Your dinner kept cooking while you were away: +%d levels.", levels))
+	end
+end
+
+local function onJoin(player: Player)
+	local profile = Saves.load(player, function()
+		local session = sessions[player]
+		if session then
+			releaseKitchen(session)
+			sessions[player] = nil
+		end
+		player:Kick("Your dinner was opened on another server. Please rejoin.")
+	end)
+	if not profile then
+		if player.Parent then
+			player:Kick("Your dinner is still in another microwave. Please rejoin in a minute.")
+		end
+		return
+	end
+	local session: Session = {
+		player = player,
+		profile = profile,
+		data = profile.Data,
+		kitchen = nil,
+		waiting = false,
+		run = nil,
+		runOver = false,
+		overloadEndsAt = nil,
+		lastRequest = 0,
+		canSpin = false,
+		dirty = true,
+		leaderstats = makeLeaderstats(player),
+	}
+	sessions[player] = session
+	claimKitchen(session)
+	leftovers(session)
+	publish(session)
+	player.CharacterAdded:Connect(function()
+		task.wait() -- after Roblox has placed the character on the spawn
+		sendHome(session)
+	end)
+	sendHome(session)
+	task.spawn(checkPolicy, session)
+	task.spawn(checkPasses, session)
+end
+
+Players.PlayerAdded:Connect(onJoin)
+Players.PlayerRemoving:Connect(function(player)
+	local session = sessions[player]
+	if session then
+		releaseKitchen(session)
+		session.data.LastSeen = os.time()
+		sessions[player] = nil
+		session.profile:EndSession()
+	end
+end)
+for _, player in Players:GetPlayers() do
+	task.spawn(onJoin, player)
+end
+
+-- Main loop ---------------------------------------------------------------------------------------------------------
+local function step(session: Session, dt: number, now: number)
+	local data = session.data
+	data.LastSeen = os.time()
+
+	if session.overloadEndsAt and now >= session.overloadEndsAt then
+		finishOverload(session)
+	end
+
+	if not session.kitchen then
+		claimKitchen(session)
+	end
+	if session.waiting and not stillWaiting(session) then
+		stopWaiting(session)
+	end
+	if session.waiting then
+		local levels = addHeat(data, Config.heatPerSecond(data, Config.bestTier(data.Rebirths)) * dt)
+		if levels > 0 then
+			dingRemote:FireAllClients(session.player, data.Level)
+		end
+		local speed = autoServeSpeed(data)
+		if speed > 0 then
+			local run = session.run or newRun(true)
+			session.run = run
+			stepRun(session, run, dt * speed)
+		end
+	elseif atCounter(session) then
+		if not session.run and not session.runOver then
+			session.run = newRun(false)
+		end
+		if session.run then
+			stepRun(session, session.run, dt)
+		end
+	else
+		session.run = nil
+		session.runOver = false
+	end
+end
+
+while true do
+	local dt = task.wait(Config.TICK)
+	local now = workspace:GetServerTimeNow()
+	for _, session in table.clone(sessions) do
+		step(session, dt, now)
+		publish(session)
+	end
+end
