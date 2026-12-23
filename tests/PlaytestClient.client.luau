@@ -75,6 +75,38 @@ function actions.equipall()
 	end
 	remotes.Request:FireServer("EquipAroma", (next(save.Aromas)))
 end
+function actions.autospin()
+	require(Players.LocalPlayer.PlayerScripts.Client.Panels).toggleAutoSpin()
+end
+-- Answers the next moment of one kind the way a good player would, and reports what it paid.
+function actions.moment(wanted)
+	local Moments = require(Players.LocalPlayer.PlayerScripts.Client.Moments)
+	local started, finished
+	started = remotes.Moment.OnClientEvent:Connect(function(stage, a)
+		if stage == "Start" and a == wanted then
+			started:Disconnect()
+			finished = remotes.Moment.OnClientEvent:Connect(function(later, seconds)
+				if later == "Result" then
+					finished:Disconnect()
+					ReplicatedStorage.PlaytestReport:FireServer("moment", a .. " " .. seconds)
+				end
+			end)
+			task.wait(0.4)
+			print("[PLAYTEST] SHOT moment" .. a)
+			task.wait(Config.MOMENT_SECONDS[a] - Config.TIMER_TARGET - 0.4)
+			Moments.answer()
+		end
+	end)
+end
+function actions.dot(name)
+	local dot
+	for _, child in gui.MicrowaveHud[name]:GetChildren() do
+		if child:IsA("Frame") then
+			dot = child
+		end
+	end
+	ReplicatedStorage.PlaytestReport:FireServer("dot", dot.Visible)
+end
 local function camera(from, to, fov)
 	gui.MicrowaveHud.Enabled = false
 	local view = workspace.CurrentCamera
@@ -134,6 +166,9 @@ function actions.theme(index)
 end
 function actions.hall()
 	camera(Vector3.new(-60, 14, -28), Vector3.new(20, 9, -28), 75)
+end
+function actions.board()
+	camera(Vector3.new(0, 11, -4), Vector3.new(0, 11, 25), 60)
 end
 function actions.map()
 	camera(Vector3.new(122, 27, 22), Vector3.new(30, 2, -30), 75)

@@ -66,6 +66,28 @@ do
 	check("fourth buddy refused", Spins.equipBuddy(save, "1-2-1") ~= nil)
 	Spins.merge(save, "1-2-1")
 	check("three merge into a Golden, still equipped", save.Buddies["1-2-2"] == 1 and save.Buddies["1-2-1"] == nil and table.find(save.Equipped, "1-2-2") ~= nil)
+	save = blank()
+	save.Buddies = { ["1-1-1"] = 12, ["1-4-1"] = 5 }
+	Spins.equipBest(save, "Buddy")
+	local bestBefore = Config.buddyBoost(save)
+	check("Equip Best wears the three Epics", near(bestBefore, 4), bestBefore)
+	check("Merge All merges only spares", Spins.mergeAll(save) == 5 and save.Buddies["1-4-1"] == 5 and save.Buddies["1-1-3"] == 1, save.Buddies["1-1-3"])
+	check("Merge All never lowers Heat", Config.buddyBoost(save) >= bestBefore)
+	local day = { Daily = { Day = 0, Streak = 0 } }
+	local ready, which = Config.dailyState(day, 100)
+	check("daily: first claim is day 1", ready and which == 1)
+	day.Daily = { Day = 99, Streak = 7 }
+	ready, which = Config.dailyState(day, 100)
+	check("daily: day 7 wraps to day 1", ready and which == 1)
+	day.Daily = { Day = 99, Streak = 3 }
+	ready, which = Config.dailyState(day, 100)
+	check("daily: next day continues", ready and which == 4)
+	day.Daily = { Day = 97, Streak = 3 }
+	ready, which = Config.dailyState(day, 100)
+	check("daily: a missed day starts over", ready and which == 1)
+	check("daily: once a day", not (Config.dailyState({ Daily = { Day = 100, Streak = 3 } }, 100)))
+	local quick = { Perks = { QuickService = 0 } }
+	check("rush speeds up, then holds at the maximum", Config.serveSeconds(quick, 20) < Config.serveSeconds(quick, 1) and near(Config.serveSeconds(quick, 500) * Config.RUSH_MAX_SPEED, Config.SERVE_SECONDS))
 	check("Golden is worth double", near(Config.itemValue("Buddy", "1-2-2"), 0.4))
 end
 
@@ -80,7 +102,7 @@ local report = Instance.new("RemoteEvent")
 report.Name = "PlaytestReport"
 report.Parent = ReplicatedStorage
 report.OnServerEvent:Connect(function(_, what, value)
-	player:SetAttribute(({ music = "TestMusic", steps = "TestSteps", sounds = "TestSounds", heard = "TestHeard", prompt = "TestPrompt" })[what], value)
+	player:SetAttribute(({ music = "TestMusic", steps = "TestSteps", sounds = "TestSounds", heard = "TestHeard", prompt = "TestPrompt", moment = "TestMoment", dot = "TestDot" })[what], value)
 end)
 local function tell(...)
 	command:FireClient(player, ...)
@@ -179,6 +201,18 @@ for _ = 1, 8 do
 end
 tell("request", "Spin", "Aroma", 1)
 task.wait(0.4)
+local beforeBulk = get("Tips")
+tell("request", "Spin", "Buddy", 1, 10)
+check("ten spins cost ten times as much", waitFor(2, function() return near(get("Tips"), beforeBulk - 10 * Config.Machines[1].cost) end), beforeBulk - get("Tips"))
+task.wait(0.4)
+beforeBulk = get("Tips")
+tell("autospin")
+check("auto-spin keeps spinning", waitFor(5, function() return get("Tips") <= beforeBulk - 40 * Config.Machines[1].cost / 2 end), beforeBulk - get("Tips"))
+tell("autospin")
+task.wait(0.8)
+beforeBulk = get("Tips")
+task.wait(1.5)
+check("auto-spin stops when told", near(get("Tips"), beforeBulk))
 tell("request", "Spin", "Buddy", 2)
 shot("spin")
 tell("equipall")
@@ -211,6 +245,19 @@ shot("makeover", 0.4)
 
 tell("request", "Perk", "LuckyFork")
 check("Fork buys a perk", waitFor(2, function() return get("Forks") == 0 end))
+task.wait(0.5)
+tell("dot", "Perks")
+check("perk dot goes out with the last Fork", waitFor(2, function() return player:GetAttribute("TestDot") ~= nil end) and player:GetAttribute("TestDot") == false)
+tell("open", "Daily")
+shot("daily")
+local tipsBefore = get("Tips")
+tell("request", "Daily")
+check("daily reward pays day 1", waitFor(2, function() return near(get("Tips") - tipsBefore, (Config.dailyReward(1, get("Rebirths")))) end), get("Tips") - tipsBefore)
+tipsBefore = get("Tips")
+task.wait(0.3)
+tell("request", "Daily")
+task.wait(0.7)
+check("daily reward pays only once", near(get("Tips"), tipsBefore))
 tell("open", "Perks")
 shot("perks")
 tell("close")
@@ -218,6 +265,16 @@ move(atMicrowave(mine))
 tell("prompt", tostring(mine))
 check("the same kitchen now earns double", waitFor(3, function() return get("Waiting") and get("Room") == 2 end))
 shot("family")
+for _, kind in { "Spark", "Timer" } do
+	player:SetAttribute("TestMoment", nil)
+	-- Moments stop at the level cap, and test levels fly by.
+	Config.LEVEL_GROWTH = 1.5
+	tell("moment", kind)
+	check(kind .. " while waiting pays Heat", waitFor(40, function() return player:GetAttribute("TestMoment") ~= nil end) and tonumber(player:GetAttribute("TestMoment"):match("%d+$")) > 0, player:GetAttribute("TestMoment"))
+end
+check("leaderboard lists this server", workspace.Diner.FoodCourt.Leaderboard:FindFirstChildWhichIsA("SurfaceGui") ~= nil)
+tell("board")
+shot("board", 2.5)
 -- Dress the kitchens as every theme for a look at each one.
 local fakes = {}
 for index = 1, 8 do

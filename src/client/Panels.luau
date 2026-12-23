@@ -19,9 +19,10 @@ local Panels = {}
 
 local data: Config.Data? = nil
 local canSpin = false
-local send: (string, any?, any?) -> () = function() end
+local send: (string, any?, any?, any?) -> () = function() end
 local frames: { [string]: Frame } = {}
 local open: string? = nil
+local autoSpin = false
 local refreshers: { [string]: () -> () } = {}
 
 local GOLD_TINT, BURNT_TINT = Color3.fromRGB(255, 226, 120), Color3.fromRGB(120, 96, 88)
@@ -32,6 +33,7 @@ end
 
 local function show(name: string?)
 	open = name
+	autoSpin = false
 	Hud.menuOpen = name ~= nil
 	for id, frame in frames do
 		frame.Visible = id == name
@@ -177,6 +179,14 @@ do
 			refreshers.Buddies()
 		end)
 	end
+	Ui.button({ Position = UDim2.fromOffset(390, 78), Size = UDim2.fromOffset(136, 38), BackgroundColor3 = Ui.GREEN, TextSize = 18, Text = "EQUIP BEST", Parent = frame }, function()
+		Sounds.play("beep")
+		send("EquipBest", kind)
+	end)
+	local mergeAll = Ui.button({ Position = UDim2.fromOffset(536, 78), Size = UDim2.fromOffset(136, 38), BackgroundColor3 = Ui.ORANGE, TextSize = 18, Text = "MERGE ALL", Parent = frame }, function()
+		Sounds.play("ding")
+		send("MergeAll")
+	end)
 	local body = list(frame, UDim2.fromOffset(20, 126), UDim2.new(1, -32, 1, -140))
 	make("UIGridLayout", { CellSize = UDim2.fromOffset(154, 176), CellPadding = UDim2.fromOffset(10, 10), SortOrder = Enum.SortOrder.LayoutOrder, Parent = body })
 	local empty = text({ Position = UDim2.fromScale(0.15, 0.5), Size = UDim2.new(0.7, 0, 0, 30), TextColor3 = Ui.SOFT, Text = "", Parent = frame })
@@ -219,6 +229,7 @@ do
 			tab.BackgroundColor3 = if id == kind then Ui.PURPLE else Ui.GREY
 		end
 		title.Text = if kind == "Buddy" then "Food Buddies" else "Aromas"
+		mergeAll.Visible = kind == "Buddy"
 		summary.Text = if kind == "Buddy"
 			then string.format("Equipped %d/%d  |  Heat x%.2f  |  Three the same merge into a Golden, three Goldens into a Burnt", #save.Equipped, Config.buddySlots(save), Config.buddyBoost(save))
 			else string.format("Wear one at a time  |  Heat x%.2f", Config.aromaBoost(save))
@@ -249,9 +260,49 @@ do
 	end
 end
 
+-- Daily reward ------------------------------------------------------------------------------------------
+local function today(): number
+	return Config.dayOf(workspace:GetServerTimeNow())
+end
+
+do
+	local frame = window("Daily", "Daily dinner", Vector2.new(700, 300))
+	Ui.left({ Position = UDim2.fromOffset(24, 50), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "Come back every day. Miss one and the week starts over.", Parent = frame })
+	local cells = {}
+	for i = 1, #Config.DailyRewards do
+		local cell = make("Frame", { Position = UDim2.fromOffset(22 + (i - 1) * 95, 84), Size = UDim2.fromOffset(86, 120), Parent = frame }, { Ui.round(14), Ui.border(3) })
+		text({ Position = UDim2.fromOffset(6, 8), Size = UDim2.new(1, -12, 0, 22), Text = "Day " .. i, Parent = cell })
+		Ui.icon(if Config.DailyRewards[i].forks > 0 then "icon_fork" else "icon_tips", { Position = UDim2.fromOffset(19, 32), Size = UDim2.fromOffset(48, 48), Parent = cell })
+		cells[i] = { frame = cell, reward = text({ Position = UDim2.fromOffset(5, 82), Size = UDim2.new(1, -10, 0, 32), Text = "", Parent = cell }) }
+	end
+	local claim = Ui.button({ Position = UDim2.fromOffset(22, 224), Size = UDim2.new(1, -44, 0, 54), TextSize = 26, Text = "", Parent = frame }, function()
+		Sounds.play("ding")
+		send("Daily")
+	end)
+	refreshers.Daily = function()
+		local save = data
+		if not save then
+			return
+		end
+		local ready, day = Config.dailyState(save, today())
+		for i, cell in cells do
+			local amount, forks = Config.dailyReward(i, save.Rebirths)
+			local claimed = i < day or (i == day and not ready)
+			cell.frame.BackgroundColor3 = if claimed then Ui.GREEN elseif i == day then Ui.YELLOW else Ui.SAND
+			cell.reward.Text = if claimed then "Claimed" else Format.number(amount) .. " Tips" .. (if forks > 0 then "\n+1 Fork" else "")
+		end
+		price(claim, if ready then "CLAIM DAY " .. day else "COME BACK TOMORROW", ready)
+	end
+end
+
+function Panels.dailyReady(): boolean
+	return data ~= nil and (Config.dailyState(data, today())) == true
+end
+
 -- Spin screen: odds first, then the button ---------------------------------------------------------------------
 local spinKind, spinMachine = "Buddy", 1
-local showResult: (string, string) -> ()
+local showResult: (string, { string }) -> ()
+local spinNow: () -> boolean
 do
 	local frame = window("Spin", "", Vector2.new(620, 430))
 	local title = frame:FindFirstChild("Title") :: TextLabel
@@ -265,15 +316,37 @@ do
 		}
 	end
 	local stage = make("Frame", { Position = UDim2.fromOffset(372, 62), Size = UDim2.fromOffset(226, 247), BackgroundColor3 = Ui.SAND, Parent = frame }, { Ui.round(16) })
-	local picture = Ui.icon("mystery_meal", { Position = UDim2.fromOffset(38, 14), Size = UDim2.fromOffset(150, 150), Parent = stage })
+	local picture = Ui.icon("mystery_meal", { Position = UDim2.fromOffset(48, 10), Size = UDim2.fromOffset(130, 130), Parent = stage })
 	local pictureScale = make("UIScale", { Parent = picture })
-	local resultName = text({ Position = UDim2.fromOffset(10, 170), Size = UDim2.new(1, -20, 0, 28), Text = "", Parent = stage })
-	local resultValue = text({ Position = UDim2.fromOffset(10, 204), Size = UDim2.new(1, -20, 0, 24), TextColor3 = Ui.SOFT, Text = "", Parent = stage })
+	local resultName = text({ Position = UDim2.fromOffset(10, 144), Size = UDim2.new(1, -20, 0, 28), Text = "", Parent = stage })
+	local resultValue = text({ Position = UDim2.fromOffset(10, 174), Size = UDim2.new(1, -20, 0, 22), Text = "", Parent = stage })
+	local tally = text({ Position = UDim2.fromOffset(10, 200), Size = UDim2.new(1, -20, 0, 40), Text = "", Parent = stage })
 	local pity = Ui.left({ Position = UDim2.fromOffset(24, 326), Size = UDim2.fromOffset(330, 22), TextColor3 = Ui.SOFT, Text = "", Parent = frame })
-	local spin = Ui.button({ Position = UDim2.fromOffset(22, 358), Size = UDim2.new(1, -44, 0, 54), TextSize = 28, Text = "", Parent = frame }, function()
-		Sounds.play("beep")
-		send("Spin", spinKind, spinMachine)
+	local function spinButton(column: number, onClick: () -> ()): TextButton
+		return Ui.button({ Position = UDim2.fromOffset(22 + column * 195, 358), Size = UDim2.fromOffset(186, 54), TextSize = 20, Text = "", Parent = frame }, function()
+			Sounds.play("beep")
+			onClick()
+		end)
+	end
+	local spin = spinButton(0, function()
+		send("Spin", spinKind, spinMachine, 1)
 	end)
+	local bulk = spinButton(1, function()
+		send("Spin", spinKind, spinMachine, Config.BULK_SPINS)
+	end)
+	local auto = spinButton(2, function()
+		Panels.toggleAutoSpin()
+	end)
+
+	-- One auto-spin step: ten at a time while that is affordable. False when it has to stop.
+	spinNow = function(): boolean
+		local save, machine = data, Config.Machines[spinMachine]
+		if not save or not canSpin or save.Rebirths < machine.rebirths or tips() < machine.cost then
+			return false
+		end
+		send("Spin", spinKind, spinMachine, if tips() >= machine.cost * Config.BULK_SPINS then Config.BULK_SPINS else 1)
+		return true
+	end
 
 	refreshers.Spin = function()
 		local save = data
@@ -289,20 +362,47 @@ do
 			rows[i].value.Text = "+" .. tostring((if spinKind == "Buddy" then rarity.buddy else rarity.aroma) * machine.mult)
 		end
 		pity.Text = string.format("Epic or better guaranteed in %d spins", Config.PITY_SPINS - (save.Pity[spinKind .. spinMachine] or 0))
-		if not canSpin then
-			price(spin, "Not available in your region", false)
-		elseif save.Rebirths < machine.rebirths then
-			price(spin, "Opens at " .. machine.rebirths .. " rebirths", false)
+		if not canSpin or save.Rebirths < machine.rebirths then
+			pity.Text = if canSpin then "Opens at " .. machine.rebirths .. " rebirths" else "Not available in your region"
+			price(spin, "LOCKED", false)
+			price(bulk, "LOCKED", false)
+			price(auto, "LOCKED", false)
 		else
-			price(spin, "SPIN  " .. Format.number(machine.cost) .. " Tips", tips() >= machine.cost)
+			local bulkCost = machine.cost * Config.BULK_SPINS
+			price(spin, "SPIN  " .. Format.number(machine.cost), tips() >= machine.cost)
+			price(bulk, string.format("SPIN x%d  %s", Config.BULK_SPINS, Format.number(bulkCost)), tips() >= bulkCost)
+			price(auto, if autoSpin then "STOP" else "AUTO SPIN", tips() >= machine.cost)
+			if autoSpin then
+				auto.BackgroundColor3 = Ui.RED
+			end
 		end
 	end
 
-	showResult = function(kind: string, key: string)
-		local _, rarity = Config.parseItem(key)
-		if not rarity then
+	-- Shows the best of the batch, with a count of everything else in it.
+	showResult = function(kind: string, keys: { string })
+		local key, rarity = "", 0
+		local counts = table.create(#Config.Rarities, 0)
+		for _, candidate in keys do
+			local _, itsRarity = Config.parseItem(candidate)
+			if itsRarity then
+				counts[itsRarity] += 1
+				if itsRarity > rarity then
+					key, rarity = candidate, itsRarity
+				end
+			end
+		end
+		if rarity == 0 then
 			return
 		end
+		local parts = {}
+		if #keys > 1 then
+			for i = #counts, 1, -1 do
+				if counts[i] > 0 then
+					table.insert(parts, counts[i] .. " " .. Config.Rarities[i].name)
+				end
+			end
+		end
+		tally.Text = table.concat(parts, ", ")
 		Images.apply(picture, if kind == "Buddy" then "buddy_" .. rarity else "icon_aroma")
 		picture.ImageColor3 = if kind == "Aroma" then Config.Rarities[rarity].color:Lerp(Ui.WHITE, 0.25) else Ui.WHITE
 		stage.BackgroundColor3 = Config.Rarities[rarity].color
@@ -314,17 +414,38 @@ do
 	end
 end
 
+function Panels.toggleAutoSpin()
+	autoSpin = not autoSpin
+	refreshers.Spin()
+end
+
 function Panels.openSpin(kind: string, machine: number)
 	spinKind, spinMachine = kind, machine
 	show("Spin")
 end
 
-function Panels.result(kind: string, key: string)
-	showResult(kind, key)
+function Panels.result(kind: string, keys: { string })
+	showResult(kind, keys)
+end
+
+local function refreshDots(save: Config.Data)
+	local upgrade, perk = false, false
+	for _, item in Config.Upgrades do
+		local owned = save.Upgrades[item.id]
+		upgrade = upgrade or (owned < item.max and tips() >= Config.upgradeCost(item.id, owned, save.Rebirths))
+	end
+	for _, item in Config.Perks do
+		local cost = item.costs[save.Perks[item.id] + 1]
+		perk = perk or (cost ~= nil and save.Forks >= cost)
+	end
+	Hud.setDot("Upgrades", upgrade)
+	Hud.setDot("Perks", perk)
+	Hud.setDot("Daily", Panels.dailyReady())
 end
 
 function Panels.setData(new: Config.Data, spinsAllowed: boolean)
 	data, canSpin = new, spinsAllowed
+	refreshDots(new)
 	if open then
 		refreshers[open]()
 	end
@@ -334,9 +455,17 @@ function Panels.getData(): Config.Data?
 	return data
 end
 
-local lastTips = -1
+local AUTO_SPIN_EVERY = 0.6
+local lastTips, lastAuto = -1, 0
 function Panels.update()
 	local save = data
+	if autoSpin and os.clock() - lastAuto >= AUTO_SPIN_EVERY then
+		lastAuto = os.clock()
+		if not spinNow() then
+			autoSpin = false
+			refreshers.Spin()
+		end
+	end
 	if not save or tips() == lastTips then
 		return
 	end
@@ -345,20 +474,10 @@ function Panels.update()
 	if open and open ~= "Buddies" then
 		refreshers[open]()
 	end
-	local upgrade, perk = false, false
-	for _, item in Config.Upgrades do
-		local owned = save.Upgrades[item.id]
-		upgrade = upgrade or (owned < item.max and lastTips >= Config.upgradeCost(item.id, owned, save.Rebirths))
-	end
-	for _, item in Config.Perks do
-		local cost = item.costs[save.Perks[item.id] + 1]
-		perk = perk or (cost ~= nil and save.Forks >= cost)
-	end
-	Hud.setDot("Upgrades", upgrade)
-	Hud.setDot("Perks", perk)
+	refreshDots(save)
 end
 
-function Panels.start(sender: (string, any?, any?) -> ())
+function Panels.start(sender: (string, any?, any?, any?) -> ())
 	send = sender
 	Hud.openPanel = Panels.toggle
 end

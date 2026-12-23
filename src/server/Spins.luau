@@ -99,4 +99,53 @@ function Spins.merge(data: Config.Data, key: string): (string?, string?)
 	return merged, nil
 end
 
+-- Every owned copy, best first, into the free slots.
+function Spins.equipBest(data: Config.Data, kind: string)
+	local bag = if kind == "Buddy" then data.Buddies else data.Aromas
+	local keys = {}
+	for key in bag do
+		table.insert(keys, key)
+	end
+	table.sort(keys, function(a, b)
+		local x, y = Config.itemValue(kind, a), Config.itemValue(kind, b)
+		return if x == y then a < b else x > y
+	end)
+	if kind == "Aroma" then
+		data.Aroma = keys[1] or ""
+		return
+	end
+	table.clear(data.Equipped)
+	for _, key in keys do
+		for _ = 1, bag[key] do
+			if #data.Equipped >= Config.buddySlots(data) then
+				return
+			end
+			table.insert(data.Equipped, key)
+		end
+	end
+end
+
+-- Merges spare buddies only, with the best ones put on before and after, so Heat never drops.
+function Spins.mergeAll(data: Config.Data): number
+	Spins.equipBest(data, "Buddy")
+	local merged = 0
+	for grade = 1, #Config.Grades - 1 do
+		for key, owned in table.clone(data.Buddies) do
+			local machine, rarity, itsGrade = Config.parseItem(key)
+			if machine and rarity and itsGrade == grade then
+				local times = (owned - equippedCount(data, key)) // Config.MERGE_COUNT
+				if times > 0 then
+					local left = owned - times * Config.MERGE_COUNT
+					data.Buddies[key] = if left > 0 then left else nil
+					local result = Config.itemKey(machine, rarity, grade + 1)
+					data.Buddies[result] = (data.Buddies[result] or 0) + times
+					merged += times
+				end
+			end
+		end
+	end
+	Spins.equipBest(data, "Buddy")
+	return merged
+end
+
 return Spins

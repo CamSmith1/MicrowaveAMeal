@@ -46,7 +46,7 @@ workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(rescale
 local hint = text({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.fromOffset(620, 30), TextColor3 = Ui.WHITE, Text = "", Parent = gui })
 make("UIStroke", { Thickness = 2.5, Color = Ui.BROWN, Parent = hint })
 
-local runPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 52), Size = UDim2.fromOffset(400, 52), BackgroundColor3 = Ui.RED, Visible = false, Parent = gui }, { Ui.round(26), Ui.border(4) })
+local runPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 52), Size = UDim2.fromOffset(480, 52), BackgroundColor3 = Ui.RED, Visible = false, Parent = gui }, { Ui.round(26), Ui.border(4) })
 icon("icon_rush", { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset(-12, -7), Parent = runPill })
 local runText = text({ Size = UDim2.new(1, -78, 1, -18), Position = UDim2.fromOffset(58, 9), TextColor3 = Ui.WHITE, Text = "", Parent = runPill })
 
@@ -56,8 +56,8 @@ local function pill(iconName: string, y: number): TextLabel
 	icon(iconName, { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset(-14, -9), Parent = frame })
 	return Ui.left({ Size = UDim2.new(1, -66, 1, -14), Position = UDim2.fromOffset(54, 7), Text = "0", Parent = frame })
 end
-local tipsText = pill("icon_tips", -150)
-local forksText = pill("icon_fork", -90)
+local tipsText = pill("icon_tips", -180)
+local forksText = pill("icon_fork", -120)
 
 local dots: { [string]: Frame } = {}
 local function menuButton(name: string, label: string, iconName: string, y: number, color: Color3)
@@ -69,13 +69,14 @@ local function menuButton(name: string, label: string, iconName: string, y: numb
 	dots[name] = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4, 0, 4), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Ui.RED, Visible = false, Parent = button }, { Ui.round(9), Ui.border(3) })
 end
 Hud.openPanel = function(_name: string) end
-menuButton("Upgrades", "UPGRADES", "icon_upgrades", -24, Ui.ORANGE)
-menuButton("Buddies", "BUDDIES", "buddy_3", 36, Ui.PURPLE)
-menuButton("Perks", "FORK PERKS", "icon_fork", 96, Color3.fromRGB(222, 158, 30))
+menuButton("Upgrades", "UPGRADES", "icon_upgrades", -54, Ui.ORANGE)
+menuButton("Buddies", "BUDDIES", "buddy_3", 6, Ui.PURPLE)
+menuButton("Perks", "FORK PERKS", "icon_fork", 66, Color3.fromRGB(222, 158, 30))
+menuButton("Daily", "DAILY", "mystery_meal", 126, Ui.GREEN)
 
 -- Music switch
 Hud.toggleMusic = function() end
-local music = Ui.button({ Name = "Music", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, 156), Size = UDim2.fromOffset(180, 44), BackgroundColor3 = Color3.fromRGB(58, 150, 146), Text = "", Parent = gui }, function()
+local music = Ui.button({ Name = "Music", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, 186), Size = UDim2.fromOffset(180, 44), BackgroundColor3 = Color3.fromRGB(58, 150, 146), Text = "", Parent = gui }, function()
 	Hud.toggleMusic()
 end)
 icon("icon_music", { Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(-8, -5), Parent = music })
@@ -164,7 +165,7 @@ end
 
 function Hud.showRun(n: number, pleased: boolean, total: number)
 	runText.Text = if pleased
-		then string.format("Served %d  |  +%s Tips", n, Format.number(total))
+		then string.format("Served %d  |  +%s Tips  |  %.1fx speed", n, Format.number(total), Config.rushSpeed(n + 1))
 		else string.format("Run over: %d served, +%s Tips", n - 1, Format.number(total))
 end
 

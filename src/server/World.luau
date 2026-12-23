@@ -182,6 +182,10 @@ local function buildHall(map: Instance)
 		place(hall, Decor.Planter, CFrame.new(x, y + 0.05, -18.2), true)
 	end
 
+	-- The leaderboard hangs on the back wall of the square; Server/Leaderboard fills it in.
+	local board = part(hall, "Leaderboard", Vector3.new(18, 13, 0.4), CFrame.new(0, y + 10, Config.HALL_CENTRE.Z + size.Z / 2 - 0.7), DARK)
+	board.CastShadow = false
+
 	-- Seating at both ends, with posters and a small arcade.
 	for _, spot in { { -113, -9 }, { -113, 6 }, { -113, 19 }, { 97, -10 }, { 97, 5 }, { 97, 18 }, { 112, -3 }, { 112, 12 } } do
 		place(hall, Decor.TableSet, CFrame.new(spot[1], y - 0.1, spot[2]), true)
@@ -274,7 +278,7 @@ local function buildKitchen(index: number, stations: Folder): Kitchen
 	return kitchen
 end
 
-export type Built = { kitchens: { Kitchen }, mealPrompt: ProximityPrompt, dialPrompt: ProximityPrompt }
+export type Built = { kitchens: { Kitchen }, mealPrompt: ProximityPrompt, dialPrompt: ProximityPrompt, leaderboard: BasePart }
 function World.build(): Built
 	-- The default Studio template would poke through our floor.
 	for _, name in { "Baseplate", "SpawnLocation" } do
@@ -355,7 +359,7 @@ function World.build(): Built
 	end
 
 	map.Parent = workspace
-	return { kitchens = kitchens, mealPrompt = mealPrompt, dialPrompt = dialPrompt }
+	return { kitchens = kitchens, mealPrompt = mealPrompt, dialPrompt = dialPrompt, leaderboard = map:FindFirstChild("Leaderboard", true) :: BasePart }
 end
 
 return World

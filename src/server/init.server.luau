@@ -2,17 +2,21 @@
 -- The server owns every number. Clients may only press prompts and send the requests below.
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
+local BadgeService = game:GetService("BadgeService")
 local PolicyService = game:GetService("PolicyService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Config = require(ReplicatedStorage.Shared.Config)
+local Analytics = require(script.Analytics)
+local Leaderboard = require(script.Leaderboard)
 local Saves = require(script.Saves)
 local Spins = require(script.Spins)
 local World = require(script.World)
 
 local REQUEST_COOLDOWN = 0.12
 
+type Moment = { kind: string, startedAt: number }
 type Run = { n: number, tips: number, clock: number, auto: boolean, pause: number }
 type Session = {
 	player: Player,
@@ -22,6 +26,8 @@ type Session = {
 	waiting: boolean,
 	run: Run?, -- a run at the counter, or an Auto-Serve run while waiting
 	runOver: boolean, -- the last counter run ended and the player has not left or pressed Go Again
+	moment: Moment?, -- something to tap while waiting
+	nextMoment: number,
 	overloadEndsAt: number?,
 	lastRequest: number,
 	canSpin: boolean,
@@ -45,6 +51,7 @@ local dingRemote = remote("Ding") -- level ups
 local servedRemote = remote("Served") -- one customer of your run
 local spinRemote = remote("SpinResult")
 local overloadRemote = remote("Overloaded")
+local momentRemote = remote("Moment") -- something to tap while waiting
 local homeRemote = remote("Home") -- you were just placed in front of your kitchen
 local makeoverRemote = remote("Makeover") -- a kitchen turned into its next tier
 
@@ -107,6 +114,45 @@ local function addHeat(data: Config.Data, heat: number): number
 	return gained
 end
 
+-- Heat earned by waiting: from standing there, or from a moment.
+local function earnHeat(session: Session, heat: number)
+	local data = session.data
+	if addHeat(data, heat) > 0 then
+		dingRemote:FireAllClients(session.player, data.Level)
+	end
+	if data.Level >= Config.FIRST_LEVELS then
+		Analytics.step(session.player, data, "Level 5")
+	end
+end
+
+-- Moments ---------------------------------------------------------------------------------
+local random = Random.new()
+local function endMoment(session: Session)
+	if session.moment then
+		session.moment = nil
+		momentRemote:FireClient(session.player, "Stop")
+	end
+	session.nextMoment = os.clock() + random:NextNumber(Config.MOMENT_GAP.min, Config.MOMENT_GAP.max)
+end
+
+local function stepMoment(session: Session)
+	local data, moment = session.data, session.moment
+	if data.Level >= Config.levelCap(data.Rebirths) then
+		if moment then
+			endMoment(session)
+		end
+	elseif moment then
+		-- A second of grace for an answer still on its way.
+		if os.clock() - moment.startedAt > Config.MOMENT_SECONDS[moment.kind] + 1 then
+			endMoment(session)
+		end
+	elseif os.clock() >= session.nextMoment then
+		local kind = if random:NextNumber() < 0.5 then "Spark" else "Timer"
+		session.moment = { kind = kind, startedAt = os.clock() }
+		momentRemote:FireClient(session.player, "Start", kind)
+	end
+end
+
 -- Kitchens ------------------------------------------------------------------------------
 local function rootOf(player: Player): BasePart?
 	local character = player.Character
@@ -119,6 +165,7 @@ end
 
 local function stopWaiting(session: Session)
 	session.waiting = false
+	endMoment(session)
 	if session.run and session.run.auto then
 		session.run = nil
 	end
@@ -171,6 +218,8 @@ local function startWaiting(player: Player, kitchen: World.Kitchen)
 		return
 	end
 	session.waiting = true
+	endMoment(session)
+	Analytics.step(player, session.data, "First wait")
 	local height = root.Position.Y - Config.FLOOR_Y
 	local character = player.Character :: Model
 	character:PivotTo(kitchen.home * Config.STAND * CFrame.new(0, height, 0))
@@ -234,10 +283,11 @@ local function stepRun(session: Session, run: Run, dt: number)
 		return
 	end
 	run.clock += dt
-	if run.clock < Config.serveSeconds(data) then
+	local seconds = Config.serveSeconds(data, run.n + 1)
+	if run.clock < seconds then
 		return
 	end
-	run.clock -= Config.serveSeconds(data)
+	run.clock -= seconds
 	run.n += 1
 	local pleased = Config.flavour(data) >= Config.pickiness(run.n)
 	local tips = 0
@@ -253,6 +303,7 @@ local function stepRun(session: Session, run: Run, dt: number)
 			session.run.pause = Config.AUTO_SERVE_PAUSE
 		else
 			data.RushDone = true
+			Analytics.step(session.player, data, "First Dinner Rush")
 			session.run = nil
 			session.runOver = true
 		end
@@ -280,6 +331,7 @@ local function buyMeal(session: Session)
 	end
 	data.Tips -= cost
 	data.HasMeal = true
+	Analytics.step(session.player, data, "First Mystery Meal")
 	notify(session, "Mystery Meal bought. Do not ask what is in it.")
 end
 
@@ -295,6 +347,19 @@ local function startOverload(session: Session)
 	else
 		session.overloadEndsAt = workspace:GetServerTimeNow() + Config.OVERLOAD_SECONDS
 		overloadRemote:FireAllClients("Start", session.player, Config.bestTier(data.Rebirths))
+	end
+end
+
+-- Badges for every kitchen reached so far, so ones added later catch up when a player joins.
+local function awardBadges(session: Session)
+	for tier = 1, Config.bestTier(session.data.Rebirths) do
+		local id = Config.KitchenBadges[tier] or 0
+		if id ~= 0 then
+			local ok, has = pcall(BadgeService.UserHasBadgeAsync, BadgeService, session.player.UserId, id)
+			if ok and not has then
+				pcall(BadgeService.AwardBadge, BadgeService, session.player.UserId, id)
+			end
+		end
 	end
 end
 
@@ -314,6 +379,10 @@ local function finishOverload(session: Session)
 	end
 	session.dirty = true
 	session.profile:Save()
+	Analytics.step(session.player, data, "First Overload")
+	Analytics.count(session.player, "Overload", data.Rebirths)
+	task.spawn(Leaderboard.submit, session.player, data.Rebirths)
+	task.spawn(awardBadges, session)
 
 	local newTier = Config.bestTier(data.Rebirths)
 	overloadRemote:FireAllClients("Boom", session.player, oldTier, newTier)
@@ -337,7 +406,7 @@ world.dialPrompt.Triggered:Connect(function(player)
 end)
 
 -- Requests -------------------------------------------------------------------------------------------
-local handlers: { [string]: (Session, unknown, unknown) -> () } = {}
+local handlers: { [string]: (Session, unknown, unknown, unknown) -> () } = {}
 
 function handlers.Upgrade(session, id)
 	local data = session.data
@@ -367,7 +436,7 @@ function handlers.Perk(session, id)
 	end
 end
 
-function handlers.Spin(session, kind, index)
+function handlers.Spin(session, kind, index, amount)
 	local data = session.data
 	if (kind ~= "Buddy" and kind ~= "Aroma") or type(index) ~= "number" then
 		return
@@ -376,18 +445,27 @@ function handlers.Spin(session, kind, index)
 	if not machine then
 		return
 	end
+	local count = if amount == Config.BULK_SPINS then Config.BULK_SPINS else 1
 	if not session.canSpin then
 		notify(session, "Spins are not available in your region.")
 	elseif data.Rebirths < machine.rebirths then
 		notify(session, string.format("%s opens at %d rebirths.", machine.name, machine.rebirths))
-	elseif data.Tips < machine.cost then
-		notify(session, "Not enough Tips for a spin.")
+	elseif data.Tips < machine.cost * count then
+		notify(session, if count == 1 then "Not enough Tips for a spin." else "Not enough Tips for " .. count .. " spins.")
 	else
-		data.Tips -= machine.cost
-		local key, rarity = Spins.roll(data, kind :: string, index)
-		spinRemote:FireClient(session.player, kind, key)
-		if rarity >= 5 then
-			announceRemote:FireAllClients(string.format("%s spun a %s %s!", session.player.DisplayName, Config.Rarities[rarity].name, Config.itemName(kind :: string, key)))
+		data.Tips -= machine.cost * count
+		local keys = {}
+		for i = 1, count do
+			local key, rarity = Spins.roll(data, kind :: string, index)
+			keys[i] = key
+			if rarity >= 5 then
+				announceRemote:FireAllClients(string.format("%s spun a %s %s!", session.player.DisplayName, Config.Rarities[rarity].name, Config.itemName(kind :: string, key)))
+			end
+		end
+		spinRemote:FireClient(session.player, kind, keys)
+		if not data.Seen["First spin"] then
+			data.Seen["First spin"] = true
+			Analytics.count(session.player, "FirstSpin", data.Rebirths)
 		end
 	end
 end
@@ -420,6 +498,53 @@ function handlers.Merge(session, key)
 	end
 end
 
+function handlers.MergeAll(session)
+	local merged = Spins.mergeAll(session.data)
+	notify(session, if merged > 0 then string.format("Merged %d times. Your best buddies are on.", merged) else "No spare buddies to merge.")
+end
+
+function handlers.EquipBest(session, kind)
+	if kind == "Buddy" or kind == "Aroma" then
+		Spins.equipBest(session.data, kind :: string)
+	end
+end
+
+function handlers.Daily(session)
+	local data = session.data
+	local today = Config.dayOf(os.time())
+	local ready, day = Config.dailyState(data, today)
+	if not ready then
+		return
+	end
+	local tips, forks = Config.dailyReward(day, data.Rebirths)
+	data.Daily.Day = today
+	data.Daily.Streak = day
+	data.Tips += tips
+	data.Forks += forks
+	Analytics.count(session.player, "DailyClaimed", day)
+	notify(session, string.format("Day %d reward claimed!", day))
+end
+
+-- The client says where it stopped the countdown; the server only accepts what its own clock allows.
+function handlers.Moment(session, left)
+	local moment = session.moment
+	if not moment or not session.waiting then
+		return
+	end
+	local shown = if type(left) == "number" then left else math.huge
+	local elapsed = os.clock() - moment.startedAt
+	local seconds, message = Config.momentReward(moment.kind, shown)
+	if moment.kind == "Timer" and not (math.abs(Config.MOMENT_SECONDS.Timer - shown - elapsed) <= 1) then
+		seconds, message = 0, "The microwave lost count."
+	end
+	session.moment = nil
+	endMoment(session)
+	momentRemote:FireClient(session.player, "Result", seconds, message)
+	if seconds > 0 then
+		earnHeat(session, seconds * Config.heatPerSecond(session.data, Config.bestTier(session.data.Rebirths)))
+	end
+end
+
 function handlers.Music(session)
 	session.data.MusicOff = not session.data.MusicOff
 end
@@ -428,14 +553,14 @@ function handlers.GoAgain(session)
 	session.runOver = false
 end
 
-requestRemote.OnServerEvent:Connect(function(player: Player, action: unknown, a: unknown, b: unknown)
+requestRemote.OnServerEvent:Connect(function(player: Player, action: unknown, a: unknown, b: unknown, c: unknown)
 	local session = sessions[player]
 	local handler = if type(action) == "string" then handlers[action] else nil
 	if not session or not handler or os.clock() - session.lastRequest < REQUEST_COOLDOWN then
 		return
 	end
 	session.lastRequest = os.clock()
-	handler(session, a, b)
+	handler(session, a, b, c)
 	session.dirty = true
 	publish(session)
 end)
@@ -538,6 +663,8 @@ local function onJoin(player: Player)
 		waiting = false,
 		run = nil,
 		runOver = false,
+		moment = nil,
+		nextMoment = 0,
 		overloadEndsAt = nil,
 		lastRequest = 0,
 		canSpin = false,
@@ -546,6 +673,7 @@ local function onJoin(player: Player)
 	}
 	sessions[player] = session
 	claimKitchen(session)
+	Analytics.join(player, session.data)
 	leftovers(session)
 	publish(session)
 	player.CharacterAdded:Connect(function()
@@ -555,6 +683,8 @@ local function onJoin(player: Player)
 	sendHome(session)
 	task.spawn(checkPolicy, session)
 	task.spawn(checkPasses, session)
+	task.spawn(awardBadges, session)
+	task.spawn(Leaderboard.submit, player, session.data.Rebirths)
 end
 
 Players.PlayerAdded:Connect(onJoin)
@@ -587,10 +717,8 @@ local function step(session: Session, dt: number, now: number)
 		stopWaiting(session)
 	end
 	if session.waiting then
-		local levels = addHeat(data, Config.heatPerSecond(data, Config.bestTier(data.Rebirths)) * dt)
-		if levels > 0 then
-			dingRemote:FireAllClients(session.player, data.Level)
-		end
+		earnHeat(session, Config.heatPerSecond(data, Config.bestTier(data.Rebirths)) * dt)
+		stepMoment(session)
 		local speed = autoServeSpeed(data)
 		if speed > 0 then
 			local run = session.run or newRun(true)
@@ -609,6 +737,14 @@ local function step(session: Session, dt: number, now: number)
 		session.runOver = false
 	end
 end
+
+Leaderboard.start(world.leaderboard, function()
+	local rows = {}
+	for player, session in sessions do
+		table.insert(rows, { name = player.DisplayName, rebirths = session.data.Rebirths })
+	end
+	return rows
+end)
 
 while true do
 	local dt = task.wait(Config.TICK)

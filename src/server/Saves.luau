@@ -25,6 +25,8 @@ local TEMPLATE: Config.Data = {
 	RushDone = false,
 	MusicOff = false,
 	LastSeen = 0,
+	Daily = { Day = 0, Streak = 0 },
+	Seen = {},
 }
 
 local store: any = ProfileStore.New("MicrowaveAMeal_v2", TEMPLATE)

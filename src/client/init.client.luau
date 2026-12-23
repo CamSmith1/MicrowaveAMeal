@@ -15,6 +15,7 @@ local Stations = require(script.Stations)
 local Overhead = require(script.Overhead)
 local Rush = require(script.Rush)
 local Buddies = require(script.Buddies)
+local Moments = require(script.Moments)
 local Chamber = require(script.Chamber)
 local Sounds = require(script.Sounds)
 local Footsteps = require(script.Footsteps)
@@ -25,8 +26,8 @@ local player = Players.LocalPlayer
 local diner = workspace:WaitForChild("Diner")
 local BOOM_COLOR = Color3.fromRGB(255, 120, 60)
 
-local function send(action: string, a: any?, b: any?)
-	remotes.Request:FireServer(action, a, b)
+local function send(action: string, a: any?, b: any?, c: any?)
+	remotes.Request:FireServer(action, a, b, c)
 end
 
 Panels.start(send)
@@ -39,6 +40,7 @@ Hud.toggleMusic = function()
 	send("Music")
 end
 Prompts.start()
+Moments.start(remotes.Moment, send)
 Scenery.start(Panels.openSpin)
 Stations.start(diner:WaitForChild("Stations"))
 
@@ -153,8 +155,15 @@ end)
 
 Hud.intro()
 task.spawn(Images.preload)
+-- Returning players see today's reward once the logo is gone; brand new ones get to play first.
+task.delay(3.6, function()
+	if Panels.dailyReady() and not Hud.menuOpen and (player:GetAttribute("Rebirths") :: number? or 0) > 0 then
+		Panels.toggle("Daily")
+	end
+end)
 while true do
 	Hud.update()
 	Panels.update()
+	Moments.update()
 	task.wait(0.1)
 end

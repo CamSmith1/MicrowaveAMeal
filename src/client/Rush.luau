@@ -29,6 +29,7 @@ local queue: { Customer } = {}
 local leaving: { Customer } = {}
 local laneX = 0
 local side = 1
+local pace = 1 -- everyone hurries as the run speeds up
 local folder = Instance.new("Folder")
 folder.Name = "Customers"
 folder.Parent = workspace
@@ -143,6 +144,7 @@ function Rush.served(n: number, pleased: boolean, tips: number)
 	if not customer or customer.n ~= n then
 		return
 	end
+	pace = Config.rushSpeed(n + 1)
 	table.remove(queue, 1)
 	customer.leaving = true
 	table.insert(leaving, customer)
@@ -174,6 +176,7 @@ function Rush.update(dt: number)
 			laneX = math.clamp(Config.Diner.cframe:PointToObjectSpace(character:GetPivot().Position).X, -14, 14)
 			side = if laneX > 0 then -1 else 1 -- towards the middle of the room
 		end
+		pace = 1
 		for n = 1, QUEUE do
 			add(n)
 		end
@@ -182,7 +185,7 @@ function Rush.update(dt: number)
 	end
 
 	local flavour = player:GetAttribute("Flavour") :: number? or 0
-	local ease = 1 - math.exp(-dt * 9)
+	local ease = 1 - math.exp(-dt * 9 * pace)
 	for place, customer in queue do
 		customer.at = customer.at:Lerp(spot(place), ease)
 		local walking = (customer.at.Position - spot(place).Position).Magnitude > 0.3
@@ -202,7 +205,7 @@ function Rush.update(dt: number)
 			customer.model:Destroy()
 			table.remove(leaving, i)
 		else
-			local position = customer.at.Position + offset.Unit * math.min(offset.Magnitude, dt * 22)
+			local position = customer.at.Position + offset.Unit * math.min(offset.Magnitude, dt * 22 * pace)
 			customer.at = CFrame.lookAt(position, position + offset.Unit)
 			customer.model:PivotTo(customer.at * CFrame.new(0, math.abs(math.sin(os.clock() * 12)) * 0.35, 0))
 		end

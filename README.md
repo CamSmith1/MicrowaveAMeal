@@ -4,6 +4,8 @@ You stand in front of a microwave and wait for dinner. That is the game.
 
 **Wait** (Heat) → **level up** (Flavour) → **Dinner Rush** (Tips) → **Mystery Meal** → **Overload** (rebirth), then back to your own kitchen, permanently stronger. At 1, 3, 6, 10, 15, 21, 28, 36 and 45 rebirths that kitchen turns into the next theme by itself, from Student Flat to Black Hole. Spare Tips go on kitchen upgrades (this run) or on Food Buddies and Aromas (forever).
 
+While you wait, a spark to tap or a countdown to stop at 1.00 turns up now and then for bonus Heat. Ignoring them costs nothing. Every customer in a Dinner Rush is served faster than the last, up to 3x.
+
 ## Open it in Roblox Studio
 
 1. In this folder run `rojo serve` (port **34872**, the Rojo default; stop any other Rojo server first).
@@ -15,6 +17,8 @@ You stand in front of a microwave and wait for dinner. That is the game.
 - Set max players to **8** (one kitchen each; `KITCHEN_COUNT` in Config).
 - The art is packed into scripts and drawn with `EditableImage`; published games need the **Allow Mesh / Image APIs** setting. Or upload `assets/images/*.png` and paste the ids into `src/shared/AssetIds.luau`. Without either, the game falls back to emoji.
 - Game passes are off until you create them and paste their ids into `Config.Passes`.
+- Kitchen badges are off until you create them and paste their ids into `Config.KitchenBadges`, in kitchen order.
+- The rebirth leaderboard and analytics (new player funnel, Overloads, first spin, daily claims) start by themselves once published. Studio uses a separate board and sends no analytics.
 - Saves use ProfileStore. Unpublished places keep progress in memory only; Studio uses a separate store from live players.
 - `assets/images/game_icon.png` and `thumbnail.png` are for the store page.
 
@@ -23,6 +27,10 @@ You stand in front of a microwave and wait for dinner. That is the game.
 - Players quit before the first Overload: lower `Density` for rebirth 0.
 - Nobody runs the Dinner Rush: raise `MYSTERY_RUNS` from 3.5 to 5.
 - Nobody spins: lower the `Machines` costs before touching odds.
+- Dinner Rush speeds up too much or too little: `RUSH_SPEEDUP` and `RUSH_MAX_SPEED`.
+- Waiting moments are too rare or too generous: `MOMENT_GAP`, `SPARK_REWARD` and `TimerGrades`.
+- Daily rewards: `DailyRewards`, as shares of one full Dinner Rush.
+- Keep `INSPECTOR_PICKINESS` at about 1.5; much higher and Seasoning does nothing at 0, 1, 3 and 6 rebirths.
 - Late rebirths drag: lower the later `Density` values. Do not raise microwave multipliers.
 
 ## Where things are
@@ -32,9 +40,9 @@ You stand in front of a microwave and wait for dinner. That is the game.
 | `src/shared/Config.luau` | every number, formula and map position |
 | `src/shared/Models/` | microwaves, kitchen themes, food, buddies and decor (made with Codex) |
 | `assets/images/` | source art (made with Codex); run `npm run images` in `tools/` after changing it |
-| `src/server/` | rules, map, saves, spins |
+| `src/server/` | rules, map, saves, spins, leaderboard, analytics |
 | `src/server/Libs/ProfileStore.luau` | third-party save library by loleris (MAD STUDIO) |
-| `src/client/` | HUD, menus, microwaves, customers, buddies, explosions |
+| `src/client/` | HUD, menus, waiting moments, microwaves, customers, buddies, explosions |
 | `tests/run-playtest.ps1` | plays the whole loop in a separate Studio window with short timers |
 
 ## Sound

@@ -2,7 +2,7 @@
 -- Every number in the game lives here, together with the formulas both sides use.
 local Config = {}
 
-Config.TICK = 0.25
+Config.TICK = 0.1
 
 -- 0:03 The ten microwaves ------------------------------------------------------
 -- Your own kitchen turns into the next one of these when you reach its rebirth count.
@@ -98,6 +98,8 @@ export type Data = {
 	RushDone: boolean,
 	MusicOff: boolean,
 	LastSeen: number,
+	Daily: { Day: number, Streak: number },
+	Seen: { [string]: boolean }, -- first-time steps already sent to analytics
 }
 
 -- 0:06 Food Buddies and Aromas -----------------------------------------------------------
@@ -120,6 +122,7 @@ Config.Machines = {
 	{ name = "Plasma Replicator", rebirths = 36, cost = 12000000, mult = 16, color = rgb(150, 70, 210) },
 } :: { Machine }
 
+Config.BULK_SPINS = 10
 Config.PITY_SPINS = 50
 Config.PITY_RARITY = 4 -- Epic
 Config.LUCK_FROM_RARITY = 3 -- luck raises Rare and better; Common shrinks to make room
@@ -229,10 +232,37 @@ function Config.flavour(data: Data): number
 	return flavourAt(data.Level, data.Rebirths, 1 + 0.1 * data.Upgrades.Seasoning)
 end
 
+-- Little things to do while waiting. Rewards are seconds of your own Heat; ignoring them costs nothing.
+Config.MOMENT_GAP = { min = 14, max = 22 }
+Config.MOMENT_SECONDS = { Spark = 5, Timer = 5 } :: { [string]: number }
+Config.SPARK_REWARD = 6
+Config.TIMER_TARGET = 1 -- stop the countdown here
+Config.TimerGrades = {
+	{ within = 0.1, reward = 25, name = "PERFECT!" },
+	{ within = 0.35, reward = 12, name = "Nice!" },
+}
+
+-- `left` is what the countdown showed when it was stopped.
+function Config.momentReward(kind: string, left: number): (number, string)
+	if kind == "Spark" then
+		return Config.SPARK_REWARD, "Spark caught!"
+	end
+	for _, grade in Config.TimerGrades do
+		if math.abs(left - Config.TIMER_TARGET) <= grade.within then
+			return grade.reward, grade.name
+		end
+	end
+	return 0, if left > Config.TIMER_TARGET then "Too early. Still frozen." else "Too late. Slightly burnt."
+end
+
 -- 0:04 The Dinner Rush -----------------------------------------------------------------------------
 Config.SERVE_SECONDS = 1.5
+-- Every customer in a run is served a bit faster than the last, up to the maximum.
+Config.RUSH_SPEEDUP = 0.04
+Config.RUSH_MAX_SPEED = 3
 Config.INSPECTOR_EVERY = 10
-Config.INSPECTOR_PICKINESS = 2
+-- Above about 1.6 a maxed Seasoning cannot beat the next inspector at 0, 1, 3 and 6 rebirths.
+Config.INSPECTOR_PICKINESS = 1.5
 Config.INSPECTOR_TIPS = 5
 -- Free Auto-Serve for everyone at this rebirth, at half speed. Set to math.huge to switch it off.
 Config.FREE_AUTO_SERVE_REBIRTH = 10
@@ -255,8 +285,13 @@ function Config.tipBoost(data: Data): number
 	return 1 + 0.1 * data.Upgrades.TipJar
 end
 
-function Config.serveSeconds(data: Data): number
-	return Config.SERVE_SECONDS / (1 + 0.2 * data.Perks.QuickService)
+-- How much faster than the first customer the nth one is served.
+function Config.rushSpeed(n: number): number
+	return math.min(Config.RUSH_MAX_SPEED, 1 + Config.RUSH_SPEEDUP * (n - 1))
+end
+
+function Config.serveSeconds(data: Data, n: number): number
+	return Config.SERVE_SECONDS / (1 + 0.2 * data.Perks.QuickService) / Config.rushSpeed(n)
 end
 
 -- Tips and customers from one run at the level cap with no upgrades.
@@ -283,6 +318,40 @@ Config.OVERLOAD_SECONDS = 6
 function Config.mysteryCost(rebirths: number): number
 	return nice(Config.fullRun(rebirths) * Config.MYSTERY_RUNS)
 end
+
+-- Daily rewards: `runs` is Tips as a share of one full Dinner Rush at your rebirth. Missing a day starts over.
+export type Daily = { runs: number, forks: number }
+Config.DailyRewards = {
+	{ runs = 0.5, forks = 0 },
+	{ runs = 0.75, forks = 0 },
+	{ runs = 1, forks = 0 },
+	{ runs = 1.25, forks = 0 },
+	{ runs = 1.5, forks = 0 },
+	{ runs = 2, forks = 0 },
+	{ runs = 2, forks = 1 },
+} :: { Daily }
+
+function Config.dayOf(time: number): number
+	return math.floor(time / 86400)
+end
+
+-- Whether today's reward is unclaimed, and which day of the week-long streak it is.
+function Config.dailyState(data: Data, today: number): (boolean, number)
+	local last, streak = data.Daily.Day, data.Daily.Streak
+	if last >= today then
+		return false, math.max(1, streak)
+	end
+	return true, if last == today - 1 then streak % #Config.DailyRewards + 1 else 1
+end
+
+function Config.dailyReward(day: number, rebirths: number): (number, number)
+	local reward = Config.DailyRewards[day]
+	return nice(Config.fullRun(rebirths) * reward.runs), reward.forks
+end
+
+-- One badge per kitchen, in the order of Config.Tiers. Create them on the Creator Dashboard
+-- and paste the ids; 0 keeps a badge switched off.
+Config.KitchenBadges = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
 
 -- Kitchen upgrades: cheap, fast, gone at the next Overload. `share` is the first price as a
 -- share of one full Dinner Rush at your rebirth, so they always feel affordable.
