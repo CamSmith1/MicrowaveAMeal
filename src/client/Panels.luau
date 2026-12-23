@@ -1,5 +1,5 @@
 --!strict
--- Pop-up menus: kitchen upgrades, Food Buddies and Aromas, Golden Fork perks and the spin screen.
+-- Pop-up menus: kitchen upgrades, luck, Food Buddies and Aromas, Golden Fork perks and the spin screen.
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -84,49 +84,67 @@ local function price(button: TextButton, label: string, affordable: boolean)
 	button.BackgroundColor3 = if affordable then Ui.GREEN else Ui.GREY
 end
 
--- Kitchen upgrades and passes ----------------------------------------------------------------
-do
-	local passes = {}
-	for _, pass in Config.Passes do
-		if pass.assetId ~= 0 then
-			table.insert(passes, pass)
+-- One row per kitchen upgrade or Fork perk. Each returns the function that keeps it up to date.
+local function upgradeRow(parent: Instance, y: number, upgrade: Config.Upgrade): (Config.Data) -> ()
+	local row = shopRow(parent, y, upgrade.blurb, function()
+		send("Upgrade", upgrade.id)
+	end)
+	return function(save)
+		local owned = save.Upgrades[upgrade.id]
+		row.title.Text = string.format("%s  %d/%d", upgrade.name, owned, upgrade.max)
+		if owned >= upgrade.max then
+			price(row.buy, "MAXED", false)
+		else
+			local cost = Config.upgradeCost(upgrade.id, owned, save.Rebirths)
+			price(row.buy, Format.number(cost) .. " Tips", tips() >= cost)
 		end
 	end
-	local frame = window("Upgrades", "Kitchen upgrades", Vector2.new(560, if #passes > 0 then 470 else 380))
-	Ui.left({ Position = UDim2.fromOffset(24, 50), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "Fast power for this run. Gone at the next Overload.", Parent = frame })
-	local body = list(frame, UDim2.fromOffset(18, 80), UDim2.new(1, -30, 1, -94))
-	local rows: { [string]: Row } = {}
-	for i, upgrade in Config.Upgrades do
-		rows[upgrade.id] = shopRow(body, (i - 1) * 70, upgrade.blurb, function()
-			send("Upgrade", upgrade.id)
-		end)
+end
+
+local function perkRow(parent: Instance, y: number, perk: Config.Perk): (Config.Data) -> ()
+	local row = shopRow(parent, y, perk.blurb, function()
+		send("Perk", perk.id)
+	end)
+	return function(save)
+		local owned = save.Perks[perk.id]
+		local cost = perk.costs[owned + 1]
+		row.title.Text = string.format("%s  %d/%d", perk.name, owned, #perk.costs)
+		price(row.buy, if cost then cost .. (if cost == 1 then " Fork" else " Forks") else "MAXED", cost ~= nil and save.Forks >= cost)
 	end
-	local passRows: { [string]: Row } = {}
-	for i, pass in passes do
-		passRows[pass.id] = shopRow(body, (#Config.Upgrades + i - 1) * 70, pass.blurb, function()
-			MarketplaceService:PromptGamePassPurchase(player, pass.assetId)
-		end)
-		passRows[pass.id].title.Text = pass.name
-	end
-	refreshers.Upgrades = function()
+end
+
+local function refreshRows(rows: { (Config.Data) -> () }): () -> ()
+	return function()
 		local save = data
-		if not save then
-			return
-		end
-		for _, upgrade in Config.Upgrades do
-			local owned, row = save.Upgrades[upgrade.id], rows[upgrade.id]
-			row.title.Text = string.format("%s  %d/%d", upgrade.name, owned, upgrade.max)
-			if owned >= upgrade.max then
-				price(row.buy, "MAXED", false)
-			else
-				local cost = Config.upgradeCost(upgrade.id, owned, save.Rebirths)
-				price(row.buy, Format.number(cost) .. " Tips", tips() >= cost)
+		if save then
+			for _, refresh in rows do
+				refresh(save)
 			end
 		end
-		for id, row in passRows do
-			price(row.buy, if save.Passes[id] then "OWNED" else "GET", not save.Passes[id])
+	end
+end
+
+-- Kitchen upgrades and passes ----------------------------------------------------------------
+do
+	local frame = window("Upgrades", "Kitchen upgrades", Vector2.new(560, 470))
+	Ui.left({ Position = UDim2.fromOffset(24, 50), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "Fast power for this run. Gone at the next Overload.", Parent = frame })
+	local body = list(frame, UDim2.fromOffset(18, 80), UDim2.new(1, -30, 1, -94))
+	local rows = {}
+	for i, upgrade in Config.Upgrades do
+		rows[i] = upgradeRow(body, (i - 1) * 70, upgrade)
+	end
+	for _, pass in Config.Passes do
+		if pass.assetId ~= 0 then
+			local row = shopRow(body, #rows * 70, pass.blurb, function()
+				MarketplaceService:PromptGamePassPurchase(player, pass.assetId)
+			end)
+			row.title.Text = pass.name
+			table.insert(rows, function(save)
+				price(row.buy, if save.Passes[pass.id] then "OWNED" else "GET", not save.Passes[pass.id])
+			end)
 		end
 	end
+	refreshers.Upgrades = refreshRows(rows)
 end
 
 -- Golden Fork perks ---------------------------------------------------------------------------------
@@ -134,22 +152,49 @@ do
 	local frame = window("Perks", "Golden Fork perks", Vector2.new(600, 470))
 	Ui.left({ Position = UDim2.fromOffset(24, 50), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "One Fork per Overload. Perks are kept forever.", Parent = frame })
 	local body = list(frame, UDim2.fromOffset(18, 80), UDim2.new(1, -30, 1, -94))
-	local rows: { [string]: Row } = {}
+	local rows = {}
 	for i, perk in Config.Perks do
-		rows[perk.id] = shopRow(body, (i - 1) * 70, perk.blurb, function()
-			send("Perk", perk.id)
-		end)
+		rows[i] = perkRow(body, (i - 1) * 70, perk)
 	end
-	refreshers.Perks = function()
-		local save = data
-		if not save then
-			return
+	refreshers.Perks = refreshRows(rows)
+end
+
+-- Luck: everything that makes dinners rarer in one place, and what it does to the real odds -----------------
+do
+	local frame = window("Luck", "Luck", Vector2.new(640, 556))
+	local summary = Ui.left({ Position = UDim2.fromOffset(24, 50), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "", Parent = frame })
+	local body = list(frame, UDim2.fromOffset(18, 80), UDim2.new(1, -30, 0, 286))
+	local rows = {}
+	for _, upgrade in Config.Upgrades do
+		if upgrade.luck then
+			table.insert(rows, upgradeRow(body, #rows * 70, upgrade))
 		end
-		for _, perk in Config.Perks do
-			local owned, row = save.Perks[perk.id], rows[perk.id]
-			local cost = perk.costs[owned + 1]
-			row.title.Text = string.format("%s  %d/%d", perk.name, owned, #perk.costs)
-			price(row.buy, if cost then cost .. (if cost == 1 then " Fork" else " Forks") else "MAXED", cost ~= nil and save.Forks >= cost)
+	end
+	for _, perk in Config.Perks do
+		if perk.luck then
+			table.insert(rows, perkRow(body, #rows * 70, perk))
+		end
+	end
+	Ui.left({ Position = UDim2.fromOffset(24, 376), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "Your chances with a finished dinner", Parent = frame })
+	local chances = {}
+	for i = 1, 6 do
+		local roll = Config.Rolls[i + 2]
+		local cell = make("Frame", { Position = UDim2.fromOffset(22 + (i - 1) * 100, 404), Size = UDim2.fromOffset(94, 130), BackgroundColor3 = Color3.fromRGB(44, 24, 20), Parent = frame }, { Ui.round(14), Ui.border(3, roll.color) })
+		text({ Position = UDim2.fromOffset(6, 10), Size = UDim2.new(1, -12, 0, 22), TextColor3 = roll.color, Text = roll.name, Parent = cell })
+		text({ Position = UDim2.fromOffset(6, 36), Size = UDim2.new(1, -12, 0, 16), TextColor3 = Ui.SAND, Text = "1 in " .. Format.number(roll.odds), Parent = cell })
+		chances[i] = text({ Position = UDim2.fromOffset(6, 60), Size = UDim2.new(1, -12, 0, 30), TextColor3 = Ui.WHITE, Text = "", Parent = cell })
+		text({ Position = UDim2.fromOffset(6, 98), Size = UDim2.new(1, -12, 0, 20), TextColor3 = roll.color, Text = Format.times(roll.mult) .. " Tips", Parent = cell })
+	end
+	local refresh = refreshRows(rows)
+	refreshers.Luck = function()
+		refresh()
+		local save = data
+		if save then
+			local luck = Config.dinnerLuck(save, Config.levelCap(save.Rebirths))
+			summary.Text = string.format("A dinner gets luckier as it cooks. Yours rolls with luck %s when it is done.", Format.times(luck))
+			for i, chance in chances do
+				chance.Text = string.format("%.2g%%", math.min(100, luck / Config.Rolls[i + 2].odds * 100)):gsub("1e%+02", "100")
+			end
 		end
 	end
 end
@@ -276,7 +321,7 @@ do
 			return
 		end
 		local bag = if kind == "Buddy" then save.Buddies else save.Aromas
-		empty.Text = if next(bag) then "" else "Nothing yet. Spin for one in the Buddy and Aroma corner!"
+		empty.Text = if next(bag) then "" else "Nothing yet. Spin for one by the front door!"
 		for key, count in bag do
 			local equipped = 0
 			if kind == "Aroma" then
@@ -352,6 +397,16 @@ do
 			value = text({ Position = UDim2.fromOffset(262, 7), Size = UDim2.fromOffset(60, 23), Text = "", Parent = row }),
 		}
 	end
+	-- One machine in the restaurant, five kinds of spin: the arrows change which.
+	for i, step in { -1, 1 } do
+		Ui.button({ Position = UDim2.new(1, -168 + (i - 1) * 50, 0, 12), Size = UDim2.fromOffset(44, 42), BackgroundColor3 = Ui.ORANGE, TextSize = 26, Text = if step < 0 then "<" else ">", Parent = frame }, function()
+			Sounds.play("beep")
+			autoSpin = false
+			spinMachine = (spinMachine - 1 + step) % #Config.Machines + 1
+			refreshers.Spin()
+		end)
+	end
+	title.Size = UDim2.new(1, -200, 0, 36)
 	local stage = make("Frame", { Position = UDim2.fromOffset(372, 62), Size = UDim2.fromOffset(226, 247), BackgroundColor3 = Ui.SAND, Parent = frame }, { Ui.round(16) })
 	local picture = Ui.icon("mystery_meal", { Position = UDim2.fromOffset(48, 10), Size = UDim2.fromOffset(130, 130), Parent = stage })
 	local pictureScale = make("UIScale", { Parent = picture })
@@ -461,8 +516,8 @@ function Panels.toggleAutoSpin()
 	refreshers.Spin()
 end
 
-function Panels.openSpin(kind: string, machine: number)
-	spinKind, spinMachine = kind, machine
+function Panels.openSpin(kind: string)
+	spinKind, spinMachine = kind, Config.bestMachine(player:GetAttribute("Rebirths") :: number? or 0)
 	show("Spin")
 end
 
@@ -471,17 +526,22 @@ function Panels.result(kind: string, keys: { string })
 end
 
 local function refreshDots(save: Config.Data)
-	local upgrade, perk = false, false
+	local upgrade, perk, luck = false, false, false
 	for _, item in Config.Upgrades do
 		local owned = save.Upgrades[item.id]
-		upgrade = upgrade or (owned < item.max and tips() >= Config.upgradeCost(item.id, owned, save.Rebirths))
+		if owned < item.max and tips() >= Config.upgradeCost(item.id, owned, save.Rebirths) then
+			upgrade, luck = true, luck or item.luck == true
+		end
 	end
 	for _, item in Config.Perks do
 		local cost = item.costs[save.Perks[item.id] + 1]
-		perk = perk or (cost ~= nil and save.Forks >= cost)
+		if cost and save.Forks >= cost then
+			perk, luck = true, luck or item.luck == true
+		end
 	end
 	Hud.setDot("Upgrades", upgrade)
 	Hud.setDot("Perks", perk)
+	Hud.setDot("Luck", luck)
 	Hud.setDot("Daily", Panels.dailyReady())
 end
 

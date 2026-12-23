@@ -7,15 +7,22 @@ local TextChatService = game:GetService("TextChatService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local remotes = ReplicatedStorage:WaitForChild("Remotes")
 local Config = require(Shared.Config)
+local Format = require(Shared.Format)
 local Images = require(script.Images)
+local Foods = require(Shared.Models.Foods)
 local Hud = require(script.Hud)
 local Panels = require(script.Panels)
 local Scenery = require(script.Scenery)
 local Stations = require(script.Stations)
 local Overhead = require(script.Overhead)
+local People = require(script.People)
 local Rush = require(script.Rush)
+local Rolls = require(script.Rolls)
+local Cutscene = require(script.Cutscene)
 local Buddies = require(script.Buddies)
+local Carry = require(script.Carry)
 local Moments = require(script.Moments)
+local Progress = require(script.Progress)
 local Surge = require(script.Surge)
 local Chamber = require(script.Chamber)
 local Sounds = require(script.Sounds)
@@ -25,17 +32,13 @@ local Prompts = require(script.Prompts)
 
 local player = Players.LocalPlayer
 local diner = workspace:WaitForChild("Diner")
-local BOOM_COLOR = Color3.fromRGB(255, 120, 60)
+local BOOM_COLOR, SERVED_COLOR = Color3.fromRGB(255, 120, 60), Color3.fromRGB(140, 240, 110)
 
 local function send(action: string, a: any?, b: any?, c: any?)
 	remotes.Request:FireServer(action, a, b, c)
 end
 
 Panels.start(send)
-Hud.goAgain = function()
-	Sounds.play("beep")
-	send("GoAgain")
-end
 Hud.toggleMusic = function()
 	Sounds.play("beep")
 	send("Music")
@@ -45,6 +48,7 @@ Moments.start(remotes.Moment, send)
 Surge.start(diner)
 Scenery.start(Panels.openSpin)
 Stations.start(diner:WaitForChild("Stations"))
+People.start()
 
 remotes.Profile.OnClientEvent:Connect(function(data: Config.Data, canSpin: boolean)
 	Panels.setData(data, canSpin)
@@ -57,7 +61,10 @@ remotes.Notify.OnClientEvent:Connect(function(message: string)
 	Hud.toast(message, nil, 3)
 end)
 
-remotes.Announce.OnClientEvent:Connect(function(message: string)
+remotes.Announce.OnClientEvent:Connect(function(message: string, loud: boolean?)
+	if loud then
+		Hud.toast(message, nil, 4)
+	end
 	local channels = TextChatService:FindFirstChild("TextChannels")
 	local general = channels and channels:FindFirstChild("RBXGeneral")
 	if general and general:IsA("TextChannel") then
@@ -65,26 +72,61 @@ remotes.Announce.OnClientEvent:Connect(function(message: string)
 	end
 end)
 
+local lastFood = 1
 remotes.Ding.OnClientEvent:Connect(function(who: Player, level: number)
 	Stations.ding(who)
 	if who == player then
-		if level >= Config.levelCap(player:GetAttribute("Rebirths") :: number) then
-			Hud.toast("DONE! Max level reached", nil, 2.5, true)
-		elseif level % 5 == 0 then
-			Hud.toast("Level " .. level .. "! More Flavour", nil, 1.4, true)
+		local cap = Config.levelCap(player:GetAttribute("Rebirths") :: number)
+		local food = Progress.foodIndex(level / cap)
+		if level >= cap then
+			Hud.toast("DONE! As lucky as it gets", nil, 2.5, true)
+		elseif food > lastFood then
+			Hud.toast(Foods.Foods[food].Name .. "! Luckier too", nil, 1.6, true)
 		end
+		lastFood = food
 	end
 end)
 
-remotes.Served.OnClientEvent:Connect(function(n: number, pleased: boolean, tips: number, total: number, auto: boolean)
-	if auto then
-		if not pleased then
-			Hud.toast(string.format("Auto-Serve: %d customers served", n - 1), Color3.fromRGB(140, 240, 110), 1.6)
-		end
-		return
+local function skipScene()
+	send("SkipScene")
+end
+-- Turn the camera to what matters: your dinner while waiting, your queue while serving.
+local function lookPast(facing: CFrame, height: number)
+	workspace.CurrentCamera.CFrame = CFrame.lookAt((facing * CFrame.new(0, height, 10)).Position, (facing * CFrame.new(0, 1, 0)).Position)
+end
+local function faceCustomers()
+	local kitchen = player:GetAttribute("Kitchen") :: number?
+	if player:GetAttribute("Serving") and kitchen then
+		lookPast(Config.serveStand(kitchen) * CFrame.new(0, 3, 0), 7)
 	end
-	Hud.showRun(n, pleased, total)
-	Rush.served(n, pleased, tips)
+end
+player:GetAttributeChangedSignal("Serving"):Connect(faceCustomers)
+
+-- One roll as serving starts...
+remotes.Rolled.OnClientEvent:Connect(function(result: Config.Rolled)
+	if not result.auto then
+		Hud.startRun(result)
+		Rush.roll(result)
+	end
+	if result.scene then
+		Cutscene.play(result, skipScene)
+		faceCustomers()
+	end
+	if not result.auto then
+		Rolls.show(result, result.scene)
+		if result.scene then
+			Rush.celebrate(result)
+		end
+	end
+end)
+-- ...and then the customers.
+remotes.Served.OnClientEvent:Connect(function(result: Config.Served)
+	if not result.auto then
+		Hud.showRun(result)
+		Rush.served(result)
+	elseif result.over then
+		Hud.toast(string.format("Auto-Serve: %d served, +%s Tips", result.n, Format.number(result.total)), SERVED_COLOR, 2)
+	end
 end)
 
 remotes.Overloaded.OnClientEvent:Connect(function(stage: string, who: Player, tier: number, newTier: number?)
@@ -115,28 +157,32 @@ end)
 RunService.RenderStepped:Connect(function(dt)
 	Stations.update(dt)
 	Rush.update(dt)
+	People.update()
+	Scenery.update(dt)
+	Rolls.update()
 	Buddies.update(dt)
+	Carry.update()
 	Chamber.update()
 	Overhead.update()
 	Footsteps.update(dt)
 end)
 
--- Turn the camera to what matters: your dinner while waiting, your queue while serving.
-local function lookPast(facing: CFrame, height: number)
-	workspace.CurrentCamera.CFrame = CFrame.lookAt((facing * CFrame.new(0, height, 10)).Position, (facing * CFrame.new(0, 1, 0)).Position)
-end
+-- Over the shoulder, so you can see what is going round in there.
 player:GetAttributeChangedSignal("Waiting"):Connect(function()
-	local character = player.Character
-	if player:GetAttribute("Waiting") and character then
-		lookPast(character:GetPivot(), 4.5)
+	local kitchen = player:GetAttribute("Kitchen") :: number?
+	if player:GetAttribute("Waiting") and kitchen then
+		local turn = if kitchen % 2 == 1 then 0.5 else -0.5
+		lookPast(Config.kitchenCFrame(kitchen) * Config.STATION * Config.STAND * CFrame.new(0, 3, 0) * CFrame.Angles(0, turn, 0), 5)
 	end
 end)
-player:GetAttributeChangedSignal("Serving"):Connect(function()
-	local character = player.Character
-	if player:GetAttribute("Serving") and character then
-		lookPast(Config.Diner.cframe.Rotation + character:GetPivot().Position, 7)
+Hud.act = function(action: string)
+	Sounds.play("beep")
+	send(action)
+	if action == "Serve" and player:GetAttribute("HasMeal") then
+		task.wait(0.3)
+		lookPast(Config.OVERLOAD_STAND * CFrame.new(0, 3, 0), 4)
 	end
-end)
+end
 
 player:GetAttributeChangedSignal("Overloading"):Connect(function()
 	local character = player.Character
@@ -147,8 +193,18 @@ end)
 
 remotes.Home.OnClientEvent:Connect(function(kitchen: number)
 	local frame = Config.kitchenCFrame(kitchen)
-	workspace.CurrentCamera.CFrame = CFrame.lookAt((frame * CFrame.new(0, 9, -32)).Position, (frame * CFrame.new(0, 4, 0)).Position)
+	workspace.CurrentCamera.CFrame = CFrame.lookAt((frame * CFrame.new(0, 8, -20)).Position, (frame * CFrame.new(0, 5, 0)).Position)
 end)
+
+-- The counter only offers to serve what you could serve.
+local serve = diner:WaitForChild("Dinner Rush"):WaitForChild("ServePad"):WaitForChild("Serve") :: ProximityPrompt
+local function refreshServe()
+	local level, rebirths = player:GetAttribute("Level") :: number?, player:GetAttribute("Rebirths") :: number?
+	serve.Enabled = level ~= nil and rebirths ~= nil and not Config.isFrozen(rebirths, level) and not player:GetAttribute("Serving")
+	local spokenFor = player:GetAttribute("HasMeal") and rebirths and level and level >= Config.levelCap(rebirths)
+	serve.ActionText = if spokenFor then "Serve it anyway?" else "Serve your dinner"
+	serve.ObjectText = if spokenFor then "It is for the Overload" else "Luck " .. Format.times(player:GetAttribute("Luck") :: number? or 1)
+end
 
 local dial = diner:WaitForChild("Overload Chamber"):WaitForChild("Dial"):WaitForChild("Overload") :: ProximityPrompt
 player:GetAttributeChangedSignal("Overloading"):Connect(function()
@@ -167,5 +223,6 @@ while true do
 	Hud.update()
 	Panels.update()
 	Moments.update()
+	refreshServe()
 	task.wait(0.1)
 end

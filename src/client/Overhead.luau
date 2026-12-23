@@ -103,9 +103,9 @@ beam.Transparency = NumberSequence.new(0.25)
 beam.Enabled = false
 beam.Parent = workspace.Terrain
 
-local dinerPad = Config.Diner.cframe * CFrame.new(Config.SERVE_CENTRE)
-local mealPad = Config.Chamber.cframe * CFrame.new(-10, 0, -6)
-local dialPad = Config.Chamber.cframe * CFrame.new(3.5, 0, -1.5)
+local dinerPad = Config.Diner.cframe * CFrame.new(Config.SERVE_CENTRE + Vector3.new(0, 0, 3)) -- the open side of the counter
+local mealPad = Config.Chamber.cframe * Config.MEAL_PAD
+local dialPad = Config.Chamber.cframe * Config.OVERLOAD_DIAL
 
 local function goal(player: Player): Vector3?
 	local rebirths = player:GetAttribute("Rebirths") :: number?
@@ -120,10 +120,10 @@ local function goal(player: Player): Vector3?
 		local enough = (player:GetAttribute("Tips") :: number) >= Config.mysteryCost(rebirths)
 		return if enough then mealPad.Position else dinerPad.Position
 	end
-	if rebirths == 0 and level >= Config.FIRST_LEVELS and not player:GetAttribute("RushDone") then
+	if rebirths == 0 and level >= Config.FIRST_SERVE_LEVEL and not player:GetAttribute("RushDone") then
 		return dinerPad.Position
 	end
-	if rebirths == 0 and not player:GetAttribute("Waiting") then
+	if not player:GetAttribute("Waiting") then
 		local own = player:GetAttribute("Kitchen") :: number?
 		return if own then (Config.kitchenCFrame(own) * Config.STATION * Config.STAND).Position else nil
 	end

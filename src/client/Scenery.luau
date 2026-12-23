@@ -1,5 +1,5 @@
 --!strict
--- Things in the world that look different to each player: tiles, machines and odds signs.
+-- Things in the world that clients draw: tiles, pictures, posters, the spin machines and the ceiling fan.
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -107,10 +107,10 @@ local function drawPoster(face: BasePart)
 	words(0.81, 0.14, poster.bottom, Color3.fromRGB(255, 205, 74))
 end
 
-type Board = { machine: number, title: TextLabel, odds: { TextLabel } }
-local boards: { Board } = {}
+local bodies: { BasePart } = {} -- of the spin machines
+local fans: { Model } = {}
 
-function Scenery.start(openSpin: (string, number) -> ())
+function Scenery.start(openSpin: (string) -> ())
 	onTagged("FloorTexture", function(floor)
 		tile(floor, "tex_floor", Enum.NormalId.Top, 12)
 	end)
@@ -118,9 +118,6 @@ function Scenery.start(openSpin: (string, number) -> ())
 		tile(wall, "tex_wall", Enum.NormalId.Front, 9)
 	end)
 
-	onTagged("PathTexture", function(path)
-		tile(path, "tex_path", Enum.NormalId.Top, 16, 14)
-	end)
 	onTagged("Picture", function(frame)
 		local gui = surface(frame, Enum.NormalId.Front, 20)
 		gui.LightInfluence = if frame:GetAttribute("Glow") then 0 else 0.8
@@ -135,47 +132,39 @@ function Scenery.start(openSpin: (string, number) -> ())
 	onTagged("Poster", drawPoster)
 
 	onTagged("SpinMachine", function(block)
-		local kind, index = block:GetAttribute("Kind") :: string, block:GetAttribute("Machine") :: number
+		local kind = block:GetAttribute("Kind") :: string
 		local data = if kind == "Buddy" then Props.Vending else Props.SpiceRack
 		local model = ModelBuilder.build(data.Name, data.Parts)
 		local body = model:FindFirstChild("Body") :: BasePart?
 		if body then
-			body.Color = Config.Machines[index].color
+			table.insert(bodies, body)
 		end
-		model:PivotTo(block.CFrame * CFrame.new(0, -block.Size.Y / 2, 0))
+		model:PivotTo(block.CFrame * CFrame.new(0, -block.Size.Y / 2 + 0.1, 0))
 		model.Parent = workspace
 		local prompt = block:WaitForChild("Spin") :: ProximityPrompt
 		prompt.Triggered:Connect(function()
-			openSpin(kind, index)
+			openSpin(kind)
 		end)
 	end)
 
-	onTagged("OddsBoard", function(board)
-		local index = board:GetAttribute("Machine") :: number
-		local machine = Config.Machines[index]
-		local gui = surface(board, Enum.NormalId.Front, 40)
-		gui.LightInfluence = 0.1
-		local title = label(gui, UDim2.fromScale(0.03, 0.03), UDim2.fromScale(0.94, 0.17), "", Color3.fromRGB(255, 205, 74))
-		local odds = {}
-		for i, rarity in Config.Rarities do
-			odds[i] = label(gui, UDim2.fromScale(if i <= 3 then 0.03 else 0.51, 0.25 + ((i - 1) % 3) * 0.24), UDim2.fromScale(0.46, 0.2), "", rarity.color)
-			odds[i].TextXAlignment = Enum.TextXAlignment.Left
-		end
-		title.Text = machine.name
-		table.insert(boards, { machine = index, title = title, odds = odds })
+	CollectionService:GetInstanceAddedSignal("Fan"):Connect(function(fan)
+		table.insert(fans, fan :: Model)
 	end)
+	for _, fan in CollectionService:GetTagged("Fan") do
+		table.insert(fans, fan :: Model)
+	end
+end
+
+function Scenery.update(dt: number)
+	for _, fan in fans do
+		fan:PivotTo(fan:GetPivot() * CFrame.Angles(0, dt * 1.6, 0))
+	end
 end
 
 function Scenery.refresh(data: Config.Data)
-	local odds = Config.odds(Config.luck(data))
-	for _, board in boards do
-		local machine = Config.Machines[board.machine]
-		board.title.Text = if data.Rebirths < machine.rebirths
-			then string.format("%s: opens at %d rebirths", machine.name, machine.rebirths)
-			else string.format("%s: %s Tips", machine.name, Format.number(machine.cost))
-		for i, rarity in Config.Rarities do
-			board.odds[i].Text = string.format("%s %.4g%%  +%s", rarity.name, odds[i], tostring(rarity.buddy * machine.mult))
-		end
+	-- The machines wear the colour of the best one you have opened.
+	for _, body in bodies do
+		body.Color = Config.Machines[Config.bestMachine(data.Rebirths)].color
 	end
 	-- Prompts on your own screen say what the meal costs you.
 	local diner = workspace:FindFirstChild("Diner")

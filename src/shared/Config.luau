@@ -31,37 +31,36 @@ function Config.bestTier(rebirths: number): number
 	return best
 end
 
--- 0:09 Density, the main dial -----------------------------------------------------
--- Rebirths in between are filled in smoothly. Lower a number to make that rebirth faster.
-Config.Density = {
-	{ 0, 230 },
-	{ 1, 470 },
-	{ 3, 880 },
-	{ 6, 1600 },
-	{ 10, 2500 },
-	{ 15, 3800 },
-	{ 21, 5000 },
-	{ 28, 5700 },
-	{ 36, 5700 },
-	{ 45, 4900 },
-}
-Config.LEVEL_GROWTH = 1.05
--- "The first five levels take under 10 seconds each" at the base 10 Heat/s.
-Config.FIRST_LEVELS = 5
-Config.FIRST_LEVEL_HEAT = 80
-
-function Config.density(rebirths: number): number
-	local points = Config.Density
-	local low, high = points[#points - 1], points[#points] -- past 45 the last slope carries on
+-- Reads a list of { rebirths, value } pairs, filled in smoothly in between. Past the last pair its slope carries on.
+local function dial(points: { { number } }, rebirths: number): number
+	local low, high = points[#points - 1], points[#points]
 	for i = 1, #points - 1 do
 		if rebirths <= points[i + 1][1] then
 			low, high = points[i], points[i + 1]
 			break
 		end
 	end
-	local t = (rebirths - low[1]) / (high[1] - low[1])
-	return low[2] * (high[2] / low[2]) ^ t
+	return low[2] * (high[2] / low[2]) ^ ((rebirths - low[1]) / (high[1] - low[1]))
 end
+
+-- 0:09 Heat per dinner, the main dial ------------------------------------------------
+-- What one dinner takes from frozen to max level. Serving uses the dinner up, so a rebirth takes about five.
+-- Lower a number to make that rebirth faster.
+Config.DinnerHeat = {
+	{ 0, 1000 },
+	{ 1, 8000 },
+	{ 3, 9e4 },
+	{ 6, 6.5e5 },
+	{ 10, 5e6 },
+	{ 15, 2.6e7 },
+	{ 21, 2.4e8 },
+	{ 28, 1.6e9 },
+	{ 36, 1.2e10 },
+	{ 45, 1e11 },
+}
+Config.LEVEL_SLOWDOWN = 3 -- the last level of a dinner takes this many times as long as the first
+-- New players are sent to serve their first dinner here: just good enough for the first inspector.
+Config.FIRST_SERVE_LEVEL = 10
 
 function Config.rebirthText(count: number): string
 	return if count == 1 then "1 rebirth" else count .. " rebirths"
@@ -71,17 +70,26 @@ function Config.levelCap(rebirths: number): number
 	return 25 + 5 * rebirths
 end
 
+-- Heat from the start of a level to a finished dinner.
+function Config.heatToDone(rebirths: number, level: number): number
+	local steps = Config.levelCap(rebirths) - 1
+	local growth = Config.LEVEL_SLOWDOWN ^ (1 / (steps - 1))
+	return dial(Config.DinnerHeat, rebirths) * (growth ^ steps - growth ^ (level - 1)) / (growth ^ steps - 1)
+end
+
 function Config.heatForLevel(rebirths: number, level: number): number
-	local heat = Config.density(rebirths) * Config.LEVEL_GROWTH ^ level
-	if rebirths == 0 and level <= Config.FIRST_LEVELS then
-		return math.min(heat, Config.FIRST_LEVEL_HEAT)
-	end
-	return heat
+	return Config.heatToDone(rebirths, level) - Config.heatToDone(rebirths, level + 1)
+end
+
+-- Below this share of the level bar a dinner is still frozen and cannot be served.
+Config.FROZEN_BELOW = 0.15
+function Config.isFrozen(rebirths: number, level: number): boolean
+	return level < Config.levelCap(rebirths) * Config.FROZEN_BELOW
 end
 
 -- Save data shape ----------------------------------------------------------------------
 export type Data = {
-	Level: number,
+	Level: number, -- the dinner that is cooking; serving it starts the next one from scratch
 	Heat: number,
 	Tips: number,
 	Rebirths: number,
@@ -96,6 +104,7 @@ export type Data = {
 	Pity: { [string]: number },
 	Passes: { [string]: boolean },
 	RushDone: boolean,
+	BestRoll: number, -- the N of the luckiest "1 in N" ever
 	MusicOff: boolean,
 	LastSeen: number,
 	Daily: { Day: number, Streak: number },
@@ -123,6 +132,17 @@ Config.Machines = {
 	{ name = "Lab Dispenser", rebirths = 21, cost = 750000, mult = 8, color = rgb(70, 200, 226) },
 	{ name = "Plasma Replicator", rebirths = 36, cost = 12000000, mult = 16, color = rgb(150, 70, 210) },
 } :: { Machine }
+
+-- The best machine open at this many rebirths.
+function Config.bestMachine(rebirths: number): number
+	local best = 1
+	for index, machine in Config.Machines do
+		if rebirths >= machine.rebirths then
+			best = index
+		end
+	end
+	return best
+end
 
 Config.BULK_SPINS = 10
 Config.PITY_SPINS = 50
@@ -190,7 +210,7 @@ Config.REBIRTH_BONUS = 0.1
 Config.Passes = {
 	{ id = "DoubleHeat", assetId = 0, name = "2x Heat", blurb = "Double Heat, forever" },
 	{ id = "VipMicrowave", assetId = 0, name = "VIP Microwave", blurb = "x1.5 Heat at any microwave" },
-	{ id = "AutoServe", assetId = 0, name = "Auto-Serve", blurb = "Dinner Rush runs itself while you wait" },
+	{ id = "AutoServe", assetId = 0, name = "Auto-Serve", blurb = "Finished dinners serve themselves while you wait" },
 }
 Config.PASS_HEAT = { DoubleHeat = 2, VipMicrowave = 1.5 } :: { [string]: number }
 
@@ -273,8 +293,8 @@ local function flavourAt(level: number, rebirths: number, seasoning: number): nu
 	return 10 * level * Config.Tiers[Config.bestTier(rebirths)].mult * Config.rebirthBonus(rebirths) * seasoning
 end
 
-function Config.flavour(data: Data): number
-	return flavourAt(data.Level, data.Rebirths, 1 + 0.1 * data.Upgrades.Seasoning)
+function Config.flavour(data: Data, level: number): number
+	return flavourAt(level, data.Rebirths, 1 + 0.1 * data.Upgrades.Seasoning)
 end
 
 -- Little things to do while waiting. Rewards are seconds of your own Heat; ignoring them costs nothing.
@@ -321,7 +341,6 @@ Config.INSPECTOR_TIPS = 5
 -- Free Auto-Serve for everyone at this rebirth, at half speed. Set to math.huge to switch it off.
 Config.FREE_AUTO_SERVE_REBIRTH = 10
 Config.FREE_AUTO_SERVE_SPEED = 0.5
-Config.AUTO_SERVE_PAUSE = 3
 
 function Config.isInspector(n: number): boolean
 	return n % Config.INSPECTOR_EVERY == 0
@@ -348,15 +367,102 @@ function Config.serveSeconds(data: Data, n: number): number
 	return Config.SERVE_SECONDS / (1 + 0.2 * data.Perks.QuickService) / Config.rushSpeed(n)
 end
 
--- Tips and customers from one run at the level cap with no upgrades.
-function Config.fullRun(rebirths: number): (number, number)
-	local flavour = flavourAt(Config.levelCap(rebirths), rebirths, 1)
-	local total, n = 0, 0
+-- How many customers in a row a dinner can please.
+function Config.customers(flavour: number): number
+	local n = 0
 	while flavour >= Config.pickiness(n + 1) do
 		n += 1
+	end
+	return n
+end
+
+-- Tips and customers from one finished dinner with no upgrades, before rolls.
+function Config.fullRun(rebirths: number): (number, number)
+	local total, count = 0, Config.customers(flavourAt(Config.levelCap(rebirths), rebirths, 1))
+	for n = 1, count do
 		total += Config.tips(n, 1)
 	end
-	return total, n
+	return total, count
+end
+
+-- Dinner rolls ------------------------------------------------------------------------------------------
+-- A dinner rolls "1 in N" once, just as serving starts. It stays that rare for the whole rush, and every Tip is
+-- multiplied by it.
+-- The odds are real. With luck x1, one dinner in N rolls 1 in N or better; luck x5 makes that five in N.
+export type Roll = { odds: number, name: string, mult: number, reveal: number, color: Color3, line: string }
+Config.Rolls = {
+	{ odds = 1, name = "Edible", mult = 1, reveal = 0, color = rgb(214, 204, 190), line = "" },
+	{ odds = 10, name = "Tasty", mult = 1.2, reveal = 0, color = rgb(140, 240, 110), line = "" },
+	{ odds = 100, name = "Sizzling", mult = 2, reveal = 1.4, color = rgb(255, 146, 52), line = "Hot on both sides. At the same time." },
+	{ odds = 1e3, name = "Golden", mult = 5, reveal = 2, color = rgb(255, 208, 56), line = "The cheese has formed a crown." },
+	{ odds = 1e4, name = "Radioactive", mult = 20, reveal = 2.6, color = rgb(130, 255, 70), line = "Perfectly safe. Probably." },
+	{ odds = 1e5, name = "Supernova", mult = 100, reveal = 3.2, color = rgb(255, 104, 160), line = "Visible from several other kitchens." },
+	{ odds = 1e6, name = "Cosmic", mult = 500, reveal = 4, color = rgb(178, 128, 255), line = "The turntable stopped. Everything else is spinning." },
+	{ odds = 1e7, name = "Evenly Heated", mult = 2500, reveal = 6, color = rgb(255, 250, 236), line = "Even the middle is hot." },
+} :: { Roll }
+
+-- What a player hears as a dinner is rolled...
+export type Rolled = {
+	auto: boolean, -- Auto-Serve's dinner, not the one at the counter
+	level: number,
+	secret: number, -- which secret dinner it is, 0 for none
+	luck: number,
+	roll: number, -- the N of "1 in N"
+	tier: number, -- its row in Config.Rolls
+	record: boolean, -- the player's best ever
+	scene: boolean, -- worth a cutscene
+}
+-- ...and about every customer after that.
+export type Served = {
+	auto: boolean,
+	over: boolean, -- nobody left to please; the dinner is gone
+	n: number, -- customers pleased so far
+	tips: number, -- Tips this one paid
+	total: number, -- Tips the run paid
+}
+
+-- A dinner gets luckier as it cooks, mostly near the end: x1 when frozen, x50 when done.
+Config.MEAL_LUCK = 50
+Config.BEGINNER_LUCK = 4 -- on top, for a player's very first Dinner Rush
+function Config.dinnerLuck(data: Data, level: number): number
+	local cooked = (level - 1) / (Config.levelCap(data.Rebirths) - 1)
+	return (1 + (Config.MEAL_LUCK - 1) * cooked ^ 2) * Config.luckBoost(data) * (if data.RushDone then 1 else Config.BEGINNER_LUCK)
+end
+
+-- Everything bought for luck, multiplied together.
+function Config.luckBoost(data: Data): number
+	local upgrades, perks = data.Upgrades, data.Perks
+	return Config.luck(data) * (1 + 0.25 * upgrades.Ladle) * (1 + 0.5 * upgrades.Cookies) * 1.5 ^ perks.FourLeaf
+end
+
+-- `pick` is random between 0 and 1. Returns the N of "1 in N".
+function Config.roll(pick: number, luck: number): number
+	return math.floor(luck / math.max(pick, 1e-9))
+end
+
+-- Which row of Config.Rolls a "1 in N" belongs to.
+function Config.rollTier(n: number): number
+	local best = 1
+	for index, roll in Config.Rolls do
+		if n >= roll.odds then
+			best = index
+		end
+	end
+	return best
+end
+
+-- Rolls below SCENE_TIER count up on a card; from there on they get a cutscene. Auto-Serve starts one row later,
+-- because it goes on in the background. From LOUD_TIER the whole server gets a message.
+Config.SCENE_TIER = 3
+Config.LOUD_TIER = 5
+Config.ROLL_SECONDS = 2 -- customers wait this long for a roll without a cutscene
+Config.SCENE_INTRO = 0.5
+Config.SCENE_PER_ZERO = 0.6 -- every climb starts at the same speed, so nobody can tell how far it will go
+
+-- Seconds the number climbs for, and seconds the whole cutscene takes. The customers wait for it.
+function Config.sceneSeconds(n: number): (number, number)
+	local climb = Config.SCENE_PER_ZERO * math.log10(n)
+	return climb, Config.SCENE_INTRO + climb + Config.Rolls[Config.rollTier(n)].reveal
 end
 
 -- Two significant figures, so prices read like prices.
@@ -366,11 +472,13 @@ local function nice(value: number): number
 end
 
 -- 0:05 The Overload ------------------------------------------------------------------------------------
-Config.MYSTERY_RUNS = 3.5
+-- Price of the Mystery Meal in full Dinner Rushes, before rolls. Rolls double a rush on average at first and pay
+-- far more once luck is upgraded, so this is roughly four dinners all the way.
+Config.MysteryRuns = { { 0, 6 }, { 45, 40 } }
 Config.OVERLOAD_SECONDS = 6
 
 function Config.mysteryCost(rebirths: number): number
-	return nice(Config.fullRun(rebirths) * Config.MYSTERY_RUNS)
+	return nice(Config.fullRun(rebirths) * dial(Config.MysteryRuns, rebirths))
 end
 
 -- Daily rewards: `runs` is Tips as a share of one full Dinner Rush at your rebirth. Missing a day starts over.
@@ -409,12 +517,15 @@ Config.KitchenBadges = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
 
 -- Kitchen upgrades: cheap, fast, gone at the next Overload. `share` is the first price as a
 -- share of one full Dinner Rush at your rebirth, so they always feel affordable.
-export type Upgrade = { id: string, name: string, blurb: string, share: number, max: number }
+-- `luck` puts it in the Luck menu as well.
+export type Upgrade = { id: string, name: string, blurb: string, share: number, max: number, luck: boolean? }
 Config.Upgrades = {
 	{ id = "Stool", name = "Comfy Stool", blurb = "+10% Heat", share = 0.08, max = 5 },
 	{ id = "Lead", name = "Extension Lead", blurb = "+10% Heat", share = 0.12, max = 5 },
 	{ id = "Seasoning", name = "Seasoning", blurb = "+10% Flavour", share = 0.1, max = 5 },
 	{ id = "TipJar", name = "Bigger Tip Jar", blurb = "+10% Tips", share = 0.1, max = 5 },
+	{ id = "Ladle", name = "Lucky Ladle", blurb = "+25% dinner luck", share = 0.15, max = 5, luck = true },
+	{ id = "Cookies", name = "Fortune Cookies", blurb = "+50% dinner luck", share = 0.6, max = 3, luck = true },
 } :: { Upgrade }
 Config.UPGRADE_GROWTH = 1.6
 
@@ -428,14 +539,15 @@ function Config.upgradeCost(id: string, owned: number, rebirths: number): number
 end
 
 -- Golden Fork perks: kept forever.
-export type Perk = { id: string, name: string, blurb: string, costs: { number } }
+export type Perk = { id: string, name: string, blurb: string, costs: { number }, luck: boolean? }
 Config.Perks = {
-	{ id = "HeadStart", name = "Head Start", blurb = "Begin each rebirth at level 5, 10, then 15", costs = { 1, 2, 3 } },
+	{ id = "HeadStart", name = "Head Start", blurb = "Every dinner starts at level 5, 10, then 15", costs = { 1, 2, 3 } },
 	{ id = "DeepPockets", name = "Deep Pockets", blurb = "Keep 5% of Tips through an Overload, per level", costs = { 2, 2, 2, 2 } },
 	{ id = "HotLeftovers", name = "Hot Leftovers", blurb = "Offline rate from 50% to 75%", costs = { 4 } },
 	{ id = "LongLeftovers", name = "Long Leftovers", blurb = "Offline limit from 8 hours to 12, then 16", costs = { 3, 3 } },
 	{ id = "QuickService", name = "Quick Service", blurb = "Customers served 20% faster, per level", costs = { 2, 2, 2 } },
-	{ id = "LuckyFork", name = "Lucky Fork", blurb = "+10% luck on spins, per level", costs = { 1, 1, 1, 1, 1 } },
+	{ id = "FourLeaf", name = "Four-Leaf Fork", blurb = "x1.5 dinner luck, per level", costs = { 1, 2, 3, 4, 5 }, luck = true },
+	{ id = "LuckyFork", name = "Lucky Fork", blurb = "+10% luck on spins and dinners, per level", costs = { 1, 1, 1, 1, 1 }, luck = true },
 	{ id = "FourthBuddy", name = "Fourth Buddy", blurb = "One more Food Buddy slot", costs = { 8 } },
 } :: { Perk }
 Config.PerkById = {} :: { [string]: Perk }
@@ -443,50 +555,66 @@ for _, perk in Config.Perks do
 	Config.PerkById[perk.id] = perk
 end
 
+-- Where every dinner starts.
 function Config.startLevel(data: Data): number
 	return math.max(1, data.Perks.HeadStart * 5)
 end
 
+-- Dinners that finish while a player is away are sold as leftovers, each for this share of a full Dinner Rush.
+Config.LEFTOVER_VALUE = 0.05
 function Config.offlineSeconds(data: Data, away: number): number
 	local limit = (8 + 4 * data.Perks.LongLeftovers) * 3600
 	return math.clamp(away, 0, limit) * (0.5 + 0.25 * data.Perks.HotLeftovers)
 end
 
 -- 0:07 The map ------------------------------------------------------------------------------------------------
-
--- Rooms are described in their own space: floor centre at the origin, open front towards -Z.
+-- One small restaurant with the front door in the middle of the +Z wall. The Dinner Rush counter stands in the
+-- middle, kitchens line the side walls, and the Overload is against the back wall.
 Config.FLOOR_Y = 1
--- The food court around everything: inner floor area and ceiling height.
-Config.HALL_CENTRE = Vector3.new(0, 0, -20.5)
-Config.HALL_SIZE = Vector3.new(254, 34, 93)
+Config.ROOM = Vector3.new(54, 17, 52) -- width, height and depth on the inside
+Config.DOOR = CFrame.new(0, Config.FLOOR_Y, Config.ROOM.Z / 2 - 1.5)
+
+-- Everything else is described in its own space: floor centre at the origin, open front towards -Z.
 export type Room = { name: string, cframe: CFrame, size: Vector3 }
+local ABOUT_FACE = CFrame.Angles(0, math.pi, 0)
 
-local function hubRoom(name: string, x: number, size: Vector3): Room
-	return { name = name, cframe = CFrame.new(x, Config.FLOOR_Y, -20 + size.Z / 2), size = size }
-end
-
--- One kitchen per player, side by side along the walkway. Set the place's max players to match.
+-- One kitchen per player, four on each side. The first ones are nearest the door.
+-- Set the place's max players to match.
 Config.KITCHEN_COUNT = 8
-Config.KITCHEN_SIZE = Vector3.new(30, 13, 30)
+Config.KITCHEN_SIZE = Vector3.new(11.4, 12, 10)
 function Config.kitchenCFrame(index: number): CFrame
-	return CFrame.new(-105 + 30 * (index - 1), Config.FLOOR_Y, -51) * CFrame.Angles(0, math.pi, 0)
+	local side = if index % 2 == 1 then -1 else 1
+	local row = Config.KITCHEN_COUNT / 2 - (index - 1) // 2 - 0.5
+	return CFrame.new(side * (Config.ROOM.X - Config.KITCHEN_SIZE.Z) / 2, Config.FLOOR_Y, 0.4 - Config.ROOM.Z / 2 + row * Config.KITCHEN_SIZE.X)
+		* CFrame.Angles(0, side * math.pi / 2, 0)
 end
-Config.STATION = CFrame.new(0, 0, 11.9) -- the microwave, in kitchen space
-Config.Diner = hubRoom("Dinner Rush", -74, Vector3.new(50, 15, 42))
-Config.Chamber = hubRoom("Overload Chamber", -30, Vector3.new(30, 15, 32))
-Config.SpinCorner = hubRoom("Buddies and Aromas", 52, Vector3.new(72, 17, 28))
-
-Config.STAND = CFrame.new(0, 0, -4.6) * CFrame.Angles(0, math.pi, 0) -- in station space, facing the microwave
+Config.STATION = CFrame.new(-1.75, 0, 2.55) -- the microwave, in kitchen space, with room for furniture beside it
+Config.STAND = CFrame.new(0, 0, -4.6) * ABOUT_FACE -- in station space, facing the microwave
 Config.LEAVE_DISTANCE = 4.5
 
--- Where a cook stands in the diner, in room space.
-Config.SERVE_CENTRE = Vector3.new(0, 0, 9.5)
-Config.SERVE_SIZE = Vector3.new(36, 0.2, 7)
+-- The counter. Cooks stand behind it, customers queue up in front.
+Config.Diner = { name = "Dinner Rush", cframe = CFrame.new(0, Config.FLOOR_Y, 0) * ABOUT_FACE, size = Vector3.new(22, 12, 26) } :: Room
+Config.SERVE_CENTRE = Vector3.new(0, 0, 8.9)
+Config.SERVE_SIZE = Vector3.new(16.8, 0.2, 7)
 Config.COUNTER_Z = 4
-Config.OVERLOAD_MICROWAVE = CFrame.new(0, 3, 8) -- chamber space
-
-function Config.machineBay(index: number): CFrame
-	return Config.SpinCorner.cframe * CFrame.new((3 - index) * 14, 0, Config.SpinCorner.size.Z / 2 - 3)
+Config.COUNTER_TOP = 3.5
+-- Each cook has their own spot behind the counter, from the middle outwards.
+function Config.serveStand(kitchen: number): CFrame
+	local side = if kitchen % 2 == 1 then -1 else 1
+	return Config.Diner.cframe * CFrame.new(Config.SERVE_CENTRE + Vector3.new(side * ((kitchen - 1) // 2 + 0.5) * 1.9, 0, 0))
 end
+
+Config.Chamber = { name = "Overload", cframe = CFrame.new(0, Config.FLOOR_Y, -19.5) * ABOUT_FACE, size = Vector3.new(19, 16, 13) } :: Room
+Config.OVERLOAD_MICROWAVE = CFrame.new(0, 2, 2.6) -- chamber space
+Config.OVERLOAD_SCALE = 1.5
+Config.OVERLOAD_DIAL = CFrame.new(3.4, 0, -2.9)
+Config.MEAL_PAD = CFrame.new(-6, 0, -2.9)
+Config.OVERLOAD_STAND = Config.Chamber.cframe * CFrame.new(3.4, 0, -5) * ABOUT_FACE
+
+-- The vending machine and the spice rack, either side of the front door.
+Config.SpinCorner = {
+	Buddy = CFrame.new(-7.7, Config.FLOOR_Y, Config.ROOM.Z / 2 - 1.8),
+	Aroma = CFrame.new(7.7, Config.FLOOR_Y, Config.ROOM.Z / 2 - 1.6),
+} :: { [string]: CFrame }
 
 return Config

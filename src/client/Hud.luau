@@ -1,5 +1,5 @@
 --!strict
--- The always-on screen: Heat bar, money, run counter, Overload checklist and messages.
+-- The always-on screen: Heat bar, luck, money, run counter, Overload checklist and messages.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
@@ -11,6 +11,7 @@ local Format = require(Shared.Format)
 local Foods = require(Shared.Models.Foods)
 local Images = require(script.Parent.Images)
 local Progress = require(script.Parent.Progress)
+local Rarity = require(script.Parent.Rarity)
 local Ui = require(script.Parent.Ui)
 
 local make, text, icon = Ui.make, Ui.text, Ui.icon
@@ -26,6 +27,8 @@ local WAITING_LINES = {
 	"Stare harder. It helps.",
 	"Smells like progress.",
 	"This is the game. You are winning.",
+	"The longer it cooks, the luckier it gets.",
+	"One dinner, one chance. No pressure.",
 }
 
 local gui = make("ScreenGui", {
@@ -40,8 +43,8 @@ local scale = make("UIScale", { Parent = gui })
 local movers: { (compact: boolean) -> () } = {}
 
 -- Top: hint and run counter --------------------------------------------------------
-local hint = text({ AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.fromOffset(620, 30), TextColor3 = Ui.WHITE, Text = "", Parent = gui })
-make("UIStroke", { Thickness = 2.5, Color = Ui.BROWN, Parent = hint })
+local hintPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(620, 38), BackgroundColor3 = Color3.fromRGB(44, 24, 20), BackgroundTransparency = 0.25, Parent = gui }, { Ui.round(19) })
+local hint = text({ Position = UDim2.fromOffset(18, 7), Size = UDim2.new(1, -36, 1, -14), TextColor3 = Ui.WHITE, Text = "", Parent = hintPill })
 
 local runPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 52), Size = UDim2.fromOffset(480, 52), BackgroundColor3 = Ui.RED, Visible = false, Parent = gui }, { Ui.round(26), Ui.border(4) })
 icon("icon_rush", { Size = UDim2.fromOffset(62, 62), Position = UDim2.fromOffset(-12, -7), Parent = runPill })
@@ -56,8 +59,8 @@ local function pill(iconName: string, y: number, row: number): TextLabel
 	end)
 	return Ui.left({ Size = UDim2.new(1, -66, 1, -14), Position = UDim2.fromOffset(54, 7), Text = "0", Parent = frame })
 end
-local tipsText = pill("icon_tips", -180, 0)
-local forksText = pill("icon_fork", -120, 1)
+local tipsText = pill("icon_tips", -208, 0)
+local forksText = pill("icon_fork", -151, 1)
 
 -- On a phone a menu button is only its icon, in rows of three above the thumbstick.
 local slots = 0
@@ -84,14 +87,15 @@ local function menuButton(name: string, label: string, iconName: string, y: numb
 	dots[name] = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4, 0, 4), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Ui.RED, Visible = false, Parent = button }, { Ui.round(9), Ui.border(3) })
 end
 Hud.openPanel = function(_name: string) end
-menuButton("Upgrades", "UPGRADES", "icon_upgrades", -54, Ui.ORANGE)
-menuButton("Buddies", "BUDDIES", "buddy_3", 6, Ui.PURPLE)
-menuButton("Perks", "FORK PERKS", "icon_fork", 66, Color3.fromRGB(222, 158, 30))
-menuButton("Daily", "DAILY", "mystery_meal", 126, Ui.GREEN)
+menuButton("Upgrades", "UPGRADES", "icon_upgrades", -90, Ui.ORANGE)
+menuButton("Luck", "LUCK", "icon_level", -32, Color3.fromRGB(226, 84, 138))
+menuButton("Buddies", "BUDDIES", "buddy_3", 26, Ui.PURPLE)
+menuButton("Perks", "FORK PERKS", "icon_fork", 84, Color3.fromRGB(222, 158, 30))
+menuButton("Daily", "DAILY", "mystery_meal", 142, Ui.GREEN)
 
 -- Music switch
 Hud.toggleMusic = function() end
-local music = Ui.button({ Name = "Music", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, 186), Size = UDim2.fromOffset(180, 44), BackgroundColor3 = Color3.fromRGB(58, 150, 146), Text = "", Parent = gui }, function()
+local music = Ui.button({ Name = "Music", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 28, 0.5, 197), Size = UDim2.fromOffset(180, 44), BackgroundColor3 = Color3.fromRGB(58, 150, 146), Text = "", Parent = gui }, function()
 	Hud.toggleMusic()
 end)
 local musicIcon = icon("icon_music", { Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(-8, -5), Parent = music })
@@ -144,9 +148,28 @@ local barText = text({ Size = UDim2.new(1, 0, 1, -8), Position = UDim2.fromOffse
 icon("icon_heat", { Size = UDim2.fromOffset(46, 46), Position = UDim2.fromOffset(92, 30), ZIndex = 4, Parent = panel })
 local rateText = text({ Position = UDim2.fromOffset(106, 76), Size = UDim2.fromOffset(498, 20), TextColor3 = Ui.SOFT, Text = "", Parent = panel })
 
-Hud.goAgain = function() end
-local again = Ui.button({ AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -138), Size = UDim2.fromOffset(300, 60), BackgroundColor3 = Ui.GREEN, TextSize = 30, Text = "SERVE AGAIN", Visible = false, Parent = gui }, function()
-	Hud.goAgain()
+-- On its corner: how lucky the dinner is by now
+local luck = make("Frame", { Name = "Luck", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -20, 0, 10), Size = UDim2.fromOffset(140, 40), BackgroundColor3 = Ui.GREY, Parent = panel }, { Ui.round(20), Ui.border(4) })
+local luckText = text({ Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -24, 1, -16), TextColor3 = Ui.WHITE, Text = "", Parent = luck })
+local luckScale = make("UIScale", { Parent = luck })
+local shownLuck = 0
+
+local function showLuck(value: number, beginner: boolean)
+	luckText.Text = (if beginner then "BEGINNER'S LUCK " else "LUCK ") .. Format.times(value)
+	luck.Size = UDim2.fromOffset(if beginner then 240 else 140, 40)
+	luck.BackgroundColor3 = if value >= 10 then Ui.ORANGE elseif value >= 2 then Ui.GREEN else Ui.GREY
+	if math.floor(value) > shownLuck then
+		luckScale.Scale = 1.25
+		TweenService:Create(luckScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	end
+	shownLuck = math.floor(value)
+end
+
+-- What to do next with a dinner that is done, or gone. The name is the request it sends.
+Hud.act = function(_action: string) end
+local nextAction = ""
+local actionButton = Ui.button({ Name = "Action", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -154), Size = UDim2.fromOffset(300, 60), BackgroundColor3 = Ui.GREEN, TextSize = 30, Text = "", Visible = false, Parent = gui }, function()
+	Hud.act(nextAction)
 end)
 
 -- Messages ---------------------------------------------------------------------------------------------
@@ -197,10 +220,18 @@ function Hud.intro()
 	end)
 end
 
-function Hud.showRun(n: number, pleased: boolean, total: number)
-	runText.Text = if pleased
-		then string.format("Served %d  |  +%s Tips  |  %.1fx speed", n, Format.number(total), Config.rushSpeed(n + 1))
-		else string.format("Run over: %d served, +%s Tips", n - 1, Format.number(total))
+local served = 0
+local dinner = "" -- the full name of the one being served
+function Hud.startRun(rolled: Config.Rolled)
+	served = 0
+	dinner = Rarity.name(rolled.tier, Progress.dishName(player, rolled))
+	runText.Text = "Order up!"
+end
+function Hud.showRun(result: Config.Served)
+	served = result.n
+	runText.Text = if result.over
+		then string.format("All gone! %d served, +%s Tips", result.n, Format.number(result.total))
+		else string.format("Served %d  |  +%s Tips  |  %.1fx speed", result.n, Format.number(result.total), Config.rushSpeed(result.n + 1))
 end
 
 -- Refresh ---------------------------------------------------------------------------------------------------
@@ -208,7 +239,7 @@ local function get(name: string): any
 	return player:GetAttribute(name)
 end
 
-local shownFood = 1
+local shownPicture = "food_1"
 function Hud.update()
 	local level = get("Level")
 	if not level then
@@ -224,20 +255,20 @@ function Hud.update()
 	if get("Overloading") then
 		hint.Text = "FULL POWER. Stand back. Or don't."
 	elseif serving then
-		hint.Text = "Green bubbles can be pleased. White ones are too picky."
+		hint.Text = "Green bubbles can be pleased. This dinner stays this rare until it is gone."
 	elseif over then
-		hint.Text = "Too picky! Raise your Flavour, or go again."
+		hint.Text = "That dinner is gone. The next one starts from scratch."
 	elseif atCap then
 		hint.Text = if hasMeal
-			then "Take the Mystery Meal to the purple Overload chamber."
-			elseif tips >= cost then "Buy the Mystery Meal in the Overload chamber."
-			else "Max level! Earn Tips at the Dinner Rush for a Mystery Meal."
-	elseif rebirths == 0 and level >= Config.FIRST_LEVELS and not get("RushDone") then
-		hint.Text = "You have some Flavour now. Step behind the Dinner Rush counter!"
+			then "Don't serve this one! Take it to the purple Overload chamber."
+			elseif tips >= cost then "Buy the Mystery Meal in the Overload chamber, and overload this dinner."
+			else "Dinner's ready! Serve it at the Dinner Rush."
+	elseif rebirths == 0 and level >= Config.FIRST_SERVE_LEVEL and not get("RushDone") then
+		hint.Text = "That's edible! Take it to the Dinner Rush counter."
 	elseif waiting then
 		hint.Text = WAITING_LINES[math.floor(workspace:GetServerTimeNow() / 7) % #WAITING_LINES + 1]
 	else
-		hint.Text = if get("Kitchen") then "Walk up to your microwave and wait for dinner." else "Every kitchen is taken. You're next in line."
+		hint.Text = if get("Kitchen") then "Walk up to your microwave and cook a dinner." else "Every kitchen is taken. You're next in line."
 	end
 
 	local now = workspace:GetServerTimeNow()
@@ -250,19 +281,34 @@ function Hud.update()
 		surgeText.Text = "Power Surge " .. Format.clock((workspace:GetAttribute("NextSurgeAt") :: number? or now) - now)
 	end
 
-	runPill.Visible = serving or over
-	again.Visible = over and not Hud.menuOpen
+	if not serving and not over then
+		runText.Text = ""
+		dinner = ""
+		served = 0
+	end
+	runPill.Visible = (serving or over) and runText.Text ~= ""
+	nextAction = if over then "Cook" elseif waiting and atCap then "Serve" else ""
+	actionButton.Visible = nextAction ~= "" and not Hud.menuOpen
+	actionButton.Text = if over then "COOK ANOTHER" elseif hasMeal then "OVERLOAD IT" else "SERVE IT"
+	showLuck(get("Luck"), get("Beginner"))
 	tipsText.Text = Format.number(tips)
 	forksText.Text = Format.number(get("Forks"))
 
-	local foodIndex = Progress.foodIndex(level / cap)
-	if foodIndex ~= shownFood then
-		shownFood = foodIndex
-		Images.apply(foodIcon, "food_" .. foodIndex)
+	local dish, secret = get("Dish"), get("Secret")
+	local foodIndex = Progress.foodIndex(dish / cap)
+	local picture = if secret > 0 then "mystery_meal" else "food_" .. foodIndex
+	if picture ~= shownPicture then
+		shownPicture = picture
+		Images.apply(foodIcon, picture)
 	end
-	levelText.Text = string.format("Lv %d/%d  %s", level, cap, Foods.Foods[foodIndex].Name)
+	levelText.Text = string.format("Lv %d/%d  %s", dish, cap, if serving and dinner ~= "" then dinner elseif secret > 0 then Config.Secrets[secret] else Foods.Foods[foodIndex].Name)
 	flavourText.Text = "Flavour " .. Format.number(get("Flavour"))
-	if atCap then
+	if serving then
+		-- The bar empties as the customers eat it.
+		local portions = math.max(1, Config.customers(get("Flavour")))
+		fill.Size = UDim2.fromScale(math.clamp(1 - served / portions, 0, 1), 1)
+		barText.Text = string.format("%d of %d portions left", math.max(0, portions - served), portions)
+	elseif atCap then
 		fill.Size = UDim2.fromScale(1, 1)
 		barText.Text = "DONE"
 	else

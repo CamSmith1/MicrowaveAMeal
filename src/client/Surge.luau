@@ -7,7 +7,7 @@ local Hud = require(script.Parent.Hud)
 local Sounds = require(script.Parent.Sounds)
 
 local HOT = Color3.fromRGB(255, 224, 178)
-local LAMP_BOOST = 3
+local LAMP_BOOST = 1.8
 
 local Surge = {}
 
@@ -22,7 +22,7 @@ function Surge.start(diner: Instance)
 		task.wait(seconds)
 	end
 	local function lamps(scale: number)
-		for _, light in diner:WaitForChild("FoodCourt"):GetDescendants() do
+		for _, light in diner:WaitForChild("Restaurant"):GetDescendants() do
 			if light:IsA("PointLight") then
 				light.Brightness *= scale
 			end

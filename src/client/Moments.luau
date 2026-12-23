@@ -64,7 +64,7 @@ spark = Ui.button({ Name = "Spark", AnchorPoint = Vector2.new(0.5, 0.5), Size = 
 local sparkIcon = Ui.icon("icon_heat", { Position = UDim2.fromOffset(26, 4), Size = UDim2.fromOffset(80, 80), Parent = spark })
 sparkText = text({ Position = UDim2.fromOffset(8, 84), Size = UDim2.new(1, -16, 0, 26), TextColor3 = Ui.WHITE, Text = "", Parent = spark })
 
-local timer = make("Frame", { Name = "Timer", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -136), Size = UDim2.fromOffset(400, 108), BackgroundColor3 = Ui.CREAM, Visible = false, ZIndex = 5, Parent = Hud.gui }, { Ui.round(20), Ui.border(4) })
+local timer = make("Frame", { Name = "Timer", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -154), Size = UDim2.fromOffset(400, 108), BackgroundColor3 = Ui.CREAM, Visible = false, ZIndex = 5, Parent = Hud.gui }, { Ui.round(20), Ui.border(4) })
 Ui.left({ Position = UDim2.fromOffset(20, 10), Size = UDim2.fromOffset(210, 22), TextColor3 = Ui.SOFT, Text = string.format("Stop it at %.2f", Config.TIMER_TARGET), Parent = timer })
 local clock = Ui.left({ Position = UDim2.fromOffset(20, 36), Size = UDim2.fromOffset(200, 60), Font = Enum.Font.Code, Text = "", Parent = timer })
 Ui.button({ Name = "Stop", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(140, 76), BackgroundColor3 = Ui.RED, TextSize = 32, Text = "STOP", Parent = timer }, Moments.answer)

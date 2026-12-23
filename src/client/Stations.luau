@@ -20,9 +20,11 @@ local WARM = Color3.fromRGB(255, 200, 110)
 local GREEN = Color3.fromRGB(120, 255, 150)
 local START_DELAY = 1.7 -- door shut and three key presses before the hum
 local POPPING_FROM = 0.45 -- how far up the level bar the food starts popping
+local OTHERS = 0.2 -- it is a small room: everyone else's microwaves are turned down
 
 type View = {
 	station: Model,
+	prompt: ProximityPrompt,
 	home: CFrame,
 	tier: number,
 	model: Model,
@@ -92,6 +94,7 @@ local function add(station: Model)
 	local model, turntable, screen, light = buildModel(station, home, tier)
 	views[station] = {
 		station = station,
+		prompt = station:WaitForChild("Mat"):WaitForChild("Wait") :: ProximityPrompt,
 		home = home,
 		tier = tier,
 		model = model,
@@ -149,9 +152,9 @@ local function setLoop(sound: Sound, on: boolean)
 end
 
 -- Door, three beeps, then it runs. Door again when dinner is abandoned.
-local function changeOccupied(view: View, occupied: boolean, done: boolean)
+local function changeOccupied(view: View, occupied: boolean, done: boolean, volume: number)
 	view.occupied = occupied
-	Sounds.play("door", view.speaker)
+	Sounds.play("door", view.speaker, nil, volume)
 	if not occupied or done then
 		return
 	end
@@ -159,7 +162,7 @@ local function changeOccupied(view: View, occupied: boolean, done: boolean)
 	for i = 1, 3 do
 		task.delay(0.9 + i * 0.22, function()
 			if view.occupied then
-				Sounds.play("key", view.speaker, if i == 3 then 1.25 else 1)
+				Sounds.play("key", view.speaker, if i == 3 then 1.25 else 1, volume)
 			end
 		end)
 	end
@@ -181,15 +184,22 @@ function Stations.update(dt: number)
 
 		local occupantId = view.station:GetAttribute("OccupantId") :: number
 		local occupant = if occupantId ~= 0 then Players:GetPlayerByUserId(occupantId) else nil
+		-- Only your own microwave offers to cook for you, and only your own is loud.
+		local mine = view.station:GetAttribute("OwnerId") == Players.LocalPlayer.UserId
+		local volume = if mine then 1 else OTHERS
+		view.prompt.Enabled = occupantId == 0 and mine
+		for name, loop in view.loops do
+			loop.Volume = Sounds.Specs[name].volume * volume
+		end
 		local done = view.station:GetAttribute("Done") == true
 		local progress = view.station:GetAttribute("Progress") :: number? or 0
 		if view.occupied ~= (occupant ~= nil) then
-			changeOccupied(view, occupant ~= nil, done)
+			changeOccupied(view, occupant ~= nil, done, volume)
 		end
 		if done ~= view.done then
 			view.done = done
 			if done and occupant then
-				Sounds.play("done", view.speaker)
+				Sounds.play("done", view.speaker, nil, volume)
 			end
 		end
 
@@ -223,7 +233,7 @@ end
 function Stations.ding(player: Player)
 	for station, view in views do
 		if station:GetAttribute("OwnerId") == player.UserId then
-			Sounds.play("ding", view.speaker)
+			Sounds.play("ding", view.speaker, nil, if player == Players.LocalPlayer then 1 else OTHERS)
 		end
 	end
 end

@@ -14,7 +14,7 @@ local Props = require(Shared.Models.Buddies)
 local Sounds = require(script.Parent.Sounds)
 local Stations = require(script.Parent.Stations)
 
-local SCALE = 2
+local SCALE = Config.OVERLOAD_SCALE
 local home = Config.Chamber.cframe * Config.OVERLOAD_MICROWAVE
 
 local Chamber = {}
@@ -27,7 +27,7 @@ local brokenUntil = 0
 local lastBeep = 0
 
 local box = ModelBuilder.build("MysteryBox", Props.MysteryBox.Parts)
-box:PivotTo(Config.Chamber.cframe * CFrame.new(-10, 0.5, -6))
+box:PivotTo(Config.Chamber.cframe * Config.MEAL_PAD * CFrame.new(0, 0.4, 0))
 box.Parent = workspace
 
 local function rebuild(tier: number)

@@ -7,7 +7,7 @@ local RunService = game:GetService("RunService")
 local Config = require(ReplicatedStorage.Shared.Config)
 
 -- The first session in order. Changing this order starts a new funnel on the dashboard.
-local STEPS = { "Joined", "First wait", "Level 5", "First Dinner Rush", "First Mystery Meal", "First Overload" }
+local STEPS = { "Joined", "First wait", "Level 10", "First Dinner Rush", "First Mystery Meal", "First Overload" }
 local live = game.GameId ~= 0 and not RunService:IsStudio()
 
 local Analytics = {}

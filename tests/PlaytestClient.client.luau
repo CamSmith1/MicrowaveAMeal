@@ -5,6 +5,7 @@ require(ReplicatedStorage:WaitForChild("FastForward"))(require(Shared.Config))
 local Config = require(Shared.Config)
 local remotes = ReplicatedStorage:WaitForChild("Remotes")
 local gui = Players.LocalPlayer:WaitForChild("PlayerGui")
+local RunService = game:GetService("RunService")
 local save
 remotes:WaitForChild("Profile").OnClientEvent:Connect(function(data)
 	if not save or save.MusicOff ~= data.MusicOff then
@@ -16,7 +17,15 @@ end)
 local function findPrompt(name)
 	local diner = workspace.Diner
 	local station = diner.Stations:FindFirstChild(name)
-	return if station then station:FindFirstChildWhichIsA("ProximityPrompt", true) else diner:FindFirstChild(name, true)
+	if station then
+		return station:FindFirstChildWhichIsA("ProximityPrompt", true)
+	end
+	for _, thing in diner:GetDescendants() do
+		if thing:IsA("ProximityPrompt") and thing.Name == name then
+			return thing
+		end
+	end
+	return nil
 end
 task.spawn(function()
 	-- A person using the test window shows up here, so their clicks are not mistaken for bugs.
@@ -58,7 +67,7 @@ function actions.open(name)
 	require(Players.LocalPlayer.PlayerScripts.Client.Panels).toggle(name)
 end
 function actions.spinscreen()
-	require(Players.LocalPlayer.PlayerScripts.Client.Panels).openSpin("Buddy", 1)
+	require(Players.LocalPlayer.PlayerScripts.Client.Panels).openSpin("Buddy")
 end
 function actions.equipall()
 	for key, count in save.Buddies do
@@ -93,11 +102,48 @@ function actions.phone(on)
 	end
 	task.wait(0.3)
 	local hud, right, bottom = gui.MicrowaveHud, 0, 0
-	for _, name in { "Upgrades", "Buddies", "Perks", "Daily", "Music" } do
+	for _, name in { "Upgrades", "Luck", "Buddies", "Perks", "Daily", "Music" } do
 		local corner = hud[name].AbsolutePosition - hud.AbsolutePosition + hud[name].AbsoluteSize
 		right, bottom = math.max(right, corner.X), math.max(bottom, corner.Y)
 	end
 	ReplicatedStorage.PlaytestReport:FireServer("phone", string.format("%d %d", right, bottom))
+end
+-- The big button on a dinner that is done or gone.
+function actions.act()
+	require(Players.LocalPlayer.PlayerScripts.Client.Hud).act(if Players.LocalPlayer:GetAttribute("RunOver") then "Cook" else "Serve")
+end
+function actions.skip()
+	remotes.Request:FireServer("SkipScene")
+end
+-- Plays one cutscene with its clock held still at the moments worth a picture.
+function actions.scene(roll)
+	local Cutscene = require(Players.LocalPlayer.PlayerScripts.Client.Cutscene)
+	local climb = Config.sceneSeconds(roll)
+	local reveal = Config.SCENE_INTRO + climb
+	local now, done, camera = 0, false, workspace.CurrentCamera
+	local before = camera.CFrame
+	Cutscene.clock = function()
+		return now
+	end
+	gui.MicrowaveHud.Enabled = true
+	task.spawn(function()
+		Cutscene.play({ auto = false, level = 25, secret = 0, luck = 50, roll = roll, tier = Config.rollTier(roll), record = true, scene = true }, function() end)
+		done = true
+	end)
+	for _, stop in { { "climb", Config.SCENE_INTRO + climb * 0.55 }, { "reveal", reveal + 0.25 }, { "result", reveal + Config.Rolls[Config.rollTier(roll)].reveal * 0.6 } } do
+		while now < stop[2] do
+			now += RunService.RenderStepped:Wait()
+		end
+		task.wait(0.7)
+		print("[PLAYTEST] SHOT scene" .. roll .. stop[1])
+		task.wait(1.6)
+	end
+	while not done do
+		now += RunService.RenderStepped:Wait()
+	end
+	Cutscene.clock = os.clock
+	local restored = gui.MicrowaveHud.Enabled and not gui:FindFirstChild("MicrowaveCutscene") and not workspace:FindFirstChild("Cutscene") and Players.LocalPlayer.Character.Humanoid.WalkSpeed > 0 and (camera.CFrame.Position - before.Position).Magnitude < 60
+	ReplicatedStorage.PlaytestReport:FireServer("scene", restored)
 end
 function actions.autospin()
 	require(Players.LocalPlayer.PlayerScripts.Client.Panels).toggleAutoSpin()
@@ -156,6 +202,26 @@ function actions.report(what)
 			table.insert(names, name)
 		end
 		value = table.concat(names, " ")
+	elseif what == "stings" then
+		-- How soon and how loudly each cutscene sound starts, a tenth of a second at a time.
+		local Sounds = require(Players.LocalPlayer.PlayerScripts.Client.Sounds)
+		value = ""
+		for _, name in { "drumroll", "boom", "tada", "jackpot", "winner", "prize", "triumph", "hallelujah" } do
+			local sound = Sounds.create(name)
+			sound.Loaded:Wait()
+			sound:Play()
+			local levels = {}
+			for i = 1, 24 do
+				task.wait(0.1)
+				levels[i] = string.format("%d", sound.PlaybackLoudness)
+			end
+			print(string.format("[PLAYTEST] %s %.1fs: %s", name, sound.TimeLength, table.concat(levels, " ")))
+			sound:Destroy()
+		end
+		value = "measured"
+	elseif what == "carry" then
+		task.wait(1)
+		value = Players.LocalPlayer.Character:FindFirstChild("Dinner") ~= nil
 	elseif what == "sounds" then
 		local Sounds = require(Players.LocalPlayer.PlayerScripts.Client.Sounds)
 		local waiting = {}
@@ -191,13 +257,15 @@ function actions.walk()
 end
 function actions.theme(index)
 	local frame = Config.kitchenCFrame(index)
-	camera((frame * CFrame.new(-4, 9, -17)).Position, (frame * CFrame.new(1, 4, 8)).Position, 70)
-end
-function actions.hall()
-	camera(Vector3.new(-60, 14, -28), Vector3.new(20, 9, -28), 75)
+	camera((frame * CFrame.new(-0.6, 7.6, -11)).Position, (frame * CFrame.new(0, 5.4, 5)).Position, 72)
 end
 function actions.view(from, to, fov)
 	camera(from, to, fov or 70)
+end
+function actions.unview()
+	gui.MicrowaveHud.Enabled = true
+	workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+	workspace.CurrentCamera.FieldOfView = 70
 end
 function actions.poster(index)
 	for _, face in game:GetService("CollectionService"):GetTagged("Poster") do
@@ -207,32 +275,7 @@ function actions.poster(index)
 	end
 end
 function actions.board()
-	camera(Vector3.new(0, 11, -4), Vector3.new(0, 11, 25), 60)
-end
-function actions.map()
-	camera(Vector3.new(122, 27, 22), Vector3.new(30, 2, -30), 75)
-end
-function actions.gallery()
-	local Builder = require(Shared.ModelBuilder)
-	local Buddies = require(Shared.Models.Buddies)
-	local function place(data, x, y)
-		local model = Builder.build(data.Name, data.Parts)
-		model:PivotTo(CFrame.new(x, 200 + y, 0))
-		model.Parent = workspace
-	end
-	for i, data in require(Shared.Models.Microwaves) do
-		place(data, 20 - (i - 1) % 5 * 10, if i <= 5 then 9 else 1)
-	end
-	for i, data in Buddies.Buddies do
-		place(data, 22 - (i - 1) * 4, -6)
-	end
-	place(Buddies.MysteryBox, -4, -6)
-	place(Buddies.Vending, -11, -9)
-	place(Buddies.SpiceRack, -18, -9)
-	for i, data in require(Shared.Models.Secrets) do
-		place(data, 10 - (i - 1) * 3, -10)
-	end
-	camera(Vector3.new(0, 211, -40), Vector3.new(0, 202, 0), 42)
+	camera(Vector3.new(-13, 9, -14), Vector3.new(-14, 9, -26), 60)
 end
 ReplicatedStorage:WaitForChild("PlaytestCommand").OnClientEvent:Connect(function(action, ...)
 	actions[action](...)

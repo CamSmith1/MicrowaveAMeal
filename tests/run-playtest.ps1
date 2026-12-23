@@ -1,7 +1,7 @@
 # Builds one test place per part, plays them side by side in new Studio windows, saves screenshots and
 # prints results. Only the Studio processes started here are closed afterwards.
 # One part only: -Parts extras
-param([string]$OutDir = "$env:TEMP\microwave-playtest", [int]$TimeoutSeconds = 240, [string[]]$Parts = @('loop', 'extras'))
+param([string]$OutDir = "$env:TEMP\microwave-playtest", [int]$TimeoutSeconds = 420, [string[]]$Parts = @('loop', 'extras', 'rolls', 'look'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -55,8 +55,8 @@ try {
       for (; $run.Seen -lt $lines.Count; $run.Seen++) {
         $line = ($lines[$run.Seen] -replace '^.*?\[PLAYTEST\]', "[$($run.Part)]").Trim()
         $line
-        if ($line -match 'SHOT (\w+)') { $run.Proc.Refresh(); [Shot]::Save($run.Proc.MainWindowHandle, (Join-Path $OutDir "$($Matches[1]).png")) }
-        if ($line -match 'FINISHED') { $run.Done = $true }
+        if ($line -cmatch 'SHOT (\w+)') { $run.Proc.Refresh(); [Shot]::Save($run.Proc.MainWindowHandle, (Join-Path $OutDir "$($Matches[1]).png")) }
+        if ($line -cmatch 'FINISHED') { $run.Done = $true }
       }
     }
   }

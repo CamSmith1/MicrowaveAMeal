@@ -15,7 +15,7 @@
     },
     "StarterPlayer": {
       "$className": "StarterPlayer",
-      "$properties": { "CameraMaxZoomDistance": 45 },
+      "$properties": { "CameraMaxZoomDistance": 24 },
       "StarterPlayerScripts": {
         "$className": "StarterPlayerScripts",
         "Client": { "$path": "src/client" },
@@ -24,7 +24,7 @@
     },
     "Lighting": {
       "$className": "Lighting",
-      "$properties": { "Ambient": [0.4, 0.37, 0.35], "OutdoorAmbient": [0.48, 0.45, 0.43], "Brightness": 0.95, "ClockTime": 15.5 }
+      "$properties": { "Ambient": [0.36, 0.32, 0.3], "OutdoorAmbient": [0.4, 0.36, 0.34], "Brightness": 0.7, "ClockTime": 15.5 }
     }
   }
 }

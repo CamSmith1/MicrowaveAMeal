@@ -16,6 +16,7 @@ local VOLUME = 0.22
 
 local Music = {}
 local enabled = false
+local quiet = false -- turned down behind a cutscene
 local queue: { number } = {}
 local last = 0
 
@@ -39,6 +40,15 @@ local function nextTrack()
 end
 sound.Ended:Connect(nextTrack)
 
+local function volume(): number
+	return if not enabled then 0 elseif quiet then VOLUME * 0.15 else VOLUME
+end
+
+function Music.duck(on: boolean)
+	quiet = on
+	TweenService:Create(sound, TweenInfo.new(0.4), { Volume = volume() }):Play()
+end
+
 function Music.set(on: boolean)
 	if on == enabled then
 		return
@@ -51,7 +61,7 @@ function Music.set(on: boolean)
 			sound:Resume()
 		end
 	end
-	local fade = TweenService:Create(sound, TweenInfo.new(0.8), { Volume = if on then VOLUME else 0 })
+	local fade = TweenService:Create(sound, TweenInfo.new(0.8), { Volume = volume() })
 	fade.Completed:Once(function()
 		if not enabled then
 			sound:Pause()

@@ -1,10 +1,12 @@
--- Plays the game in Studio through the same prompts and requests a player uses. Two parts, run side by
--- side by run-playtest.ps1: "loop" is one whole rebirth, "extras" is everything around it.
+-- Plays the game in Studio through the same prompts and requests a player uses. Four parts, run side by
+-- side by run-playtest.ps1: "loop" is one whole rebirth, "extras" is everything around it, "rolls" is the
+-- odds and every cutscene, and "look" only takes pictures of the restaurant.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local Config = require(ReplicatedStorage.Shared.Config)
 local firstLevels = Config.heatForLevel(0, 5) / Config.BASE_HEAT
+local firstServe = (Config.heatToDone(0, 1) - Config.heatToDone(0, Config.FIRST_SERVE_LEVEL)) / Config.BASE_HEAT
 local realRunTips, realRunCustomers = Config.fullRun(0)
 require(ReplicatedStorage.FastForward)(Config)
 
@@ -88,12 +90,44 @@ if part == "loop" then
 	ready, which = Config.dailyState(day, 100)
 	check("daily: a missed day starts over", ready and which == 1)
 	check("daily: once a day", not (Config.dailyState({ Daily = { Day = 100, Streak = 3 } }, 100)))
+	check("first dinner is ready to serve within 30 s", firstServe < 30, firstServe)
 	local quick = { Perks = { QuickService = 0 } }
 	check("rush speeds up, then holds at the maximum", Config.serveSeconds(quick, 20) < Config.serveSeconds(quick, 1) and near(Config.serveSeconds(quick, 500) * Config.RUSH_MAX_SPEED, Config.SERVE_SECONDS))
 	check("book: merging finds plain, Golden and Burnt", Config.bookCount(save) == 3 and near(Config.bookBoost(save), 1.06), Config.bookCount(save))
 	check("surge grows with waiting cooks", near(Config.surgeMult(0), 2) and near(Config.surgeMult(1), 2) and near(Config.surgeMult(8), 2.7))
 	check("two friends are +20%", near(Config.friendBoost(2), 1.2))
 	check("Golden is worth double", near(Config.itemValue("Buddy", "1-2-2"), 0.4))
+end
+
+-- The odds on the menu board have to be the odds players get.
+if part == "rolls" then
+	local random = Random.new()
+	for _, luck in { 1, 7.5 } do
+		local counts, total = table.create(#Config.Rolls, 0), 2000000
+		for _ = 1, total do
+			for tier = 2, Config.rollTier(Config.roll(random:NextNumber(), luck)) do
+				counts[tier] += 1
+			end
+		end
+		for tier = 2, 5 do
+			local roll = Config.Rolls[tier]
+			local expected = math.min(1, luck / roll.odds) * total
+			check(string.format("luck x%g: %s is 1 in %d", luck, roll.name, roll.odds), math.abs(counts[tier] - expected) <= 5 * math.sqrt(expected) + 1, string.format("%d of %d, expected %d", counts[tier], total, expected))
+		end
+	end
+	local fresh = { Rebirths = 0, RushDone = true, Perks = { LuckyFork = 0, FourLeaf = 0 }, Upgrades = { Ladle = 0, Cookies = 0 } }
+	check("luck grows from x1 to x50 as dinner cooks", near(Config.dinnerLuck(fresh, 1), 1) and near(Config.dinnerLuck(fresh, 25), 50))
+	fresh.RushDone = false
+	check("beginner's luck is x4 on top", near(Config.dinnerLuck(fresh, 1), 4))
+	fresh.RushDone, fresh.Upgrades, fresh.Perks = true, { Ladle = 5, Cookies = 3 }, { LuckyFork = 5, FourLeaf = 5 }
+	check("luck upgrades multiply", near(Config.dinnerLuck(fresh, 1), 2.25 * 2.5 * 1.5 * 1.5 ^ 5), Config.dinnerLuck(fresh, 1))
+	for _, rebirths in { 0, 7, 45 } do
+		local sum = 0
+		for level = 1, Config.levelCap(rebirths) - 1 do
+			sum += Config.heatForLevel(rebirths, level)
+		end
+		check("levels add up to one dinner at " .. rebirths, near(sum, Config.heatToDone(rebirths, 1)))
+	end
 end
 
 local player = Players:GetPlayers()[1] or Players.PlayerAdded:Wait()
@@ -107,7 +141,7 @@ local report = Instance.new("RemoteEvent")
 report.Name = "PlaytestReport"
 report.Parent = ReplicatedStorage
 report.OnServerEvent:Connect(function(_, what, value)
-	player:SetAttribute(({ music = "TestMusic", steps = "TestSteps", sounds = "TestSounds", heard = "TestHeard", prompt = "TestPrompt", moment = "TestMoment", dot = "TestDot", phone = "TestPhone" })[what], value)
+	player:SetAttribute(({ music = "TestMusic", steps = "TestSteps", sounds = "TestSounds", heard = "TestHeard", prompt = "TestPrompt", scene = "TestScene", stings = "TestStings", carry = "TestCarry", moment = "TestMoment", dot = "TestDot", phone = "TestPhone" })[what], value)
 end)
 local function tell(...)
 	command:FireClient(player, ...)
@@ -140,8 +174,8 @@ if part == "extras" then
 	check("phone buttons stay clear of the thumbstick", waitFor(4, function() return get("TestPhone") ~= nil end) and tonumber(get("TestPhone"):match("^%d+")) < 160 and tonumber(get("TestPhone"):match("%d+$")) < 160, get("TestPhone"))
 	shot("phone")
 	tell("phone", false)
-	-- Levels slow enough that the moments all fit in.
-	Config.LEVEL_GROWTH = 3
+	-- A dinner slow enough that the moments all fit in.
+	Config.DinnerHeat[1][2] = 1e5
 	Config.SECRET_CHANCE = 1
 	move(atMicrowave(mine))
 	tell("prompt", tostring(mine))
@@ -158,61 +192,119 @@ if part == "extras" then
 		tell("moment", kind)
 		check(kind .. " while waiting pays Heat", waitFor(16, function() return get("TestMoment") ~= nil end) and tonumber(get("TestMoment"):match("%d+$")) > 0, get("TestMoment"))
 	end
-	Config.LEVEL_GROWTH = 1
+	Config.DinnerHeat[1][2] = 10
 	local station = workspace.Diner.Stations[tostring(mine)]
 	check("max level can serve a secret dinner", waitFor(30, function() return (station:GetAttribute("Secret") or 0) > 0 end), Config.Secrets[station:GetAttribute("Secret")])
 	check("a secret dinner pays a Fork", get("Forks") == 1, get("Forks"))
 	shot("secret", 0.3)
+	-- A cooked dinner is in your hands until the counter takes it.
+	Config.roll = function() return 7 end
+	move(CFrame.new(0, Config.FLOOR_Y, 14) * CFrame.Angles(0, math.pi, 0))
+	tell("view", Vector3.new(4, 6, 23), Vector3.new(0, 3.5, 14), 60)
+	player:SetAttribute("TestCarry", nil)
+	tell("report", "carry")
+	check("a cooked dinner is carried", waitFor(3, function() return get("TestCarry") ~= nil end) and get("TestCarry") == true)
+	shot("carry")
+	tell("unview")
+	move(Config.serveStand(4))
+	tell("prompt", "Serve")
+	check("serving a secret dinner", waitFor(3, function() return get("Serving") and get("Secret") > 0 end))
+	shot("secretrush", 5)
+	move(CFrame.new(0, Config.FLOOR_Y, 14))
+	check("walking off ends the run, and the dinner is gone", waitFor(2, function() return not get("Serving") end) and get("Level") == 1 and get("Tips") > 0, get("Tips"))
+	shot("walkedoff", 0.2)
+
+	-- Auto-Serve: every finished dinner goes out by itself and the next one starts.
+	Config.SECRET_CHANCE = 0
+	Config.FREE_AUTO_SERVE_REBIRTH = 0
+	Config.DinnerHeat[1][2] = 60
+	move(atMicrowave(mine))
+	tell("prompt", tostring(mine))
+	waitFor(3, function() return get("Waiting") end)
+	local earned = get("Tips")
+	check("Auto-Serve pays while you wait", waitFor(30, function() return get("Tips") > earned end) and get("Waiting") and not get("Serving"))
+	check("Auto-Serve starts the next dinner from scratch", get("Level") < 25, get("Level"))
+	Config.roll = function() return 34567 end
+	waitFor(20, function() return get("BestRoll") == 34567 end)
+	shot("autoscene", 3)
+	Config.roll = function() return 7 end
+	Config.FREE_AUTO_SERVE_REBIRTH = math.huge
+	task.wait(4)
+
 	tell("book")
 	shot("book")
 	tell("book", 2000)
 	shot("booksecrets")
 	tell("close")
-	check("leaderboard lists this server", workspace.Diner.FoodCourt.Leaderboard:FindFirstChildWhichIsA("SurfaceGui") ~= nil)
+	check("leaderboard lists this server", workspace.Diner.Restaurant.Leaderboard:FindFirstChildWhichIsA("SurfaceGui") ~= nil)
 	tell("board")
 	shot("board", 2.5)
-	-- Dress the kitchens as every theme for a look at each one.
-	local fakes = {}
-	for index = 1, 8 do
-		fakes[index] = { index = index, cframe = Config.kitchenCFrame(index), home = CFrame.new(), owner = nil }
-		local folder = workspace.Diner.Kitchens["Kitchen" .. index]
-		fakes[index].shell = folder
-		fakes[index].station = workspace.Diner.Stations[tostring(index)]
-		fakes[index].prompt = fakes[index].station:FindFirstChildWhichIsA("ProximityPrompt", true)
-		World.setKitchen(fakes[index], index, "Test")
-	end
-	for index = 1, 10 do
-		if index > 8 then
-			World.setKitchen(fakes[index - 8], index, "Test")
-		end
-		tell("theme", (index - 1) % 8 + 1)
-		task.wait(1)
-		print("[PLAYTEST] SHOT theme" .. index)
-		task.wait(1.6)
-	end
-	tell("hall")
-	shot("hall", 1.5)
-	tell("view", Vector3.new(0, 13, -34), Vector3.new(0, 6, 14), 80)
-	shot("square", 1.5)
-	tell("view", Vector3.new(-52, 9, -30), Vector3.new(-78, 6, -6), 80)
-	shot("diner", 1)
-	tell("view", Vector3.new(6, 9, -4), Vector3.new(-2, 13, -40), 85)
-	shot("statue", 1)
-	tell("poster", 1)
-	shot("poster", 1)
-	tell("poster", 18)
-	shot("dinerposter", 1)
-	tell("view", Vector3.new(-104, 12, 20), Vector3.new(-100, 8, -40), 85)
-	shot("westend", 1)
 	local posters = {}
 	for _, face in game:GetService("CollectionService"):GetTagged("Poster") do
 		posters[face:GetAttribute("Poster")] = true
 	end
 	check("every motivational poster hangs somewhere", #posters == #require(ReplicatedStorage.Shared.Posters), #posters)
-	tell("map")
-	shot("map", 1.5)
-	tell("gallery")
-	shot("gallery", 1.5)
+	finish()
+	return
+end
+
+if part == "look" then
+	task.wait(4)
+	local count = 0
+	for _, thing in workspace:GetDescendants() do
+		count += if thing:IsA("BasePart") then 1 else 0
+	end
+	check("the restaurant stays light enough for phones", count < 3500, count .. " parts")
+	shot("arrive")
+	local fakes = {}
+	for index = 1, 8 do
+		local station = workspace.Diner.Stations[tostring(index)]
+		fakes[index] = { index = index, cframe = Config.kitchenCFrame(index), home = CFrame.new(), owner = nil, shell = workspace.Diner.Kitchens["Kitchen" .. index], station = station, prompt = station:FindFirstChildWhichIsA("ProximityPrompt", true) }
+	end
+	for name, view in {
+		entrance = { Vector3.new(0, 9.5, 24.5), Vector3.new(0, 5, -8), 80 },
+		westrow = { Vector3.new(6, 9, 1), Vector3.new(-25, 5, -2), 85 },
+		eastrow = { Vector3.new(-6, 9, 1), Vector3.new(25, 5, -2), 85 },
+		booths = { Vector3.new(2, 8, 9), Vector3.new(-19, 4.5, 27), 75 },
+		door = { Vector3.new(0, 8, 4), Vector3.new(0, 6.5, 28), 75 },
+		overloadstage = { Vector3.new(0, 10, -7), Vector3.new(0, 6.5, -27), 80 },
+		backleft = { Vector3.new(2, 8, -13), Vector3.new(-16, 6, -28), 70 },
+		backright = { Vector3.new(-2, 8, -13), Vector3.new(16, 6, -28), 70 },
+		corner = { Vector3.new(16, 15.5, 23), Vector3.new(-8, 1, -8), 85 },
+		counterview = { Vector3.new(0, 11.2, -18.9), Vector3.new(0, 5, -8.9), 70 },
+	} do
+		tell("view", view[1], view[2], view[3])
+		shot(name, 0.8)
+	end
+	for index = 1, 8 do
+		World.setKitchen(fakes[index], index, "Test")
+	end
+	tell("view", Vector3.new(0, 9.5, 24.5), Vector3.new(0, 5, -8), 85)
+	shot("full", 1.2)
+	for index = 1, 10 do
+		if index > 8 then
+			World.setKitchen(fakes[index - 8], index, "Test")
+		end
+		tell("theme", (index - 1) % 8 + 1)
+		shot("theme" .. index, 0.7)
+	end
+	finish()
+	return
+end
+
+if part == "rolls" then
+	task.wait(4)
+	-- Something nicer than peas for the pictures
+	move(atMicrowave(mine))
+	tell("prompt", tostring(mine))
+	waitFor(30, function() return get("Level") == 25 end)
+	tell("view", Vector3.new(0, 9, 12), Vector3.new(0, 14, -5), 70)
+	shot("menuboard", 1)
+	for _, roll in { 140, 1204, 23456, 345678, 4567890, 23456789 } do
+		player:SetAttribute("TestScene", nil)
+		tell("scene", roll)
+		check("cutscene for 1 in " .. roll, waitFor(60, function() return get("TestScene") ~= nil end) and get("TestScene") == true)
+	end
 	finish()
 	return
 end
@@ -220,7 +312,7 @@ end
 check("it starts as a Student Flat", kitchenSign(mine):find("Student Flat") ~= nil, kitchenSign(mine))
 check("spare kitchens are closed", kitchenSign(mine % 8 + 1) == "Empty Kitchen")
 task.wait(4)
-check("player starts outside their kitchen", (player.Character:GetPivot().Position - Config.kitchenCFrame(mine).Position).Magnitude < 26)
+check("player starts inside the front door", (player.Character:GetPivot().Position - Config.DOOR.Position).Magnitude < 14)
 shot("spawn")
 tell("report", "sounds")
 waitFor(12, function() return player:GetAttribute("TestSounds") ~= nil end)
@@ -265,22 +357,71 @@ for _, name in { "door", "key", "hum", "sizzle", "popping", "ding", "done" } do
 	check("microwave plays " .. name, heard:find(name) ~= nil)
 end
 shot("done")
-move(Config.Chamber.cframe * CFrame.new(3.5, 0, -1.5) * CFrame.Angles(0, math.pi, 0))
+move(Config.OVERLOAD_STAND)
 check("walking away frees the microwave", waitFor(2, function() return not get("Waiting") end))
 tell("prompt", "Overload")
 task.wait(2)
 check("Overload refused without the meal", not get("Overloading") and get("Rebirths") == 0)
 
-move(Config.Diner.cframe * CFrame.new(Config.SERVE_CENTRE))
-check("counter starts a run", waitFor(3, function() return get("Serving") end))
-shot("rush", 3)
+-- A dull roll, so the run pays exactly what Config says. It must happen once per dinner, as serving starts.
+local rolls, luckyNumber = 0, 7
+Config.roll = function()
+	rolls += 1
+	return luckyNumber
+end
+move(Config.serveStand(mine))
+task.wait(1)
+check("standing at the counter does not serve or roll by itself", not get("Serving") and rolls == 0 and get("Level") == 25)
+tell("prompt", "Serve")
+check("the counter's prompt starts a run", waitFor(3, function() return get("Serving") end))
+check("the dinner leaves the microwave as serving starts", get("Level") == 1 and get("Heat") == 0 and get("Dish") == 25, get("Level") .. " cooking, " .. get("Dish") .. " served")
+check("it rolls once, before the first customer", rolls == 1 and get("Tips") == 0, rolls)
+check("beginner's luck shows", near(get("Luck"), 200), get("Luck"))
+shot("rolling", 0.7)
+shot("rush", 1)
 check("run ends at a picky customer", waitFor(30, function() return get("RunOver") end))
+check("still only one roll at the end of the rush", rolls == 1, rolls)
 check("a full run pays what Config says", near(get("Tips"), realRunTips), string.format("%.1f Tips, %d customers", get("Tips"), realRunCustomers))
+check("the dinner is gone", get("Level") == 1 and get("Dish") == 1)
 shot("runover", 0.2)
+
+tell("act")
+check("Cook Another goes back to the microwave", waitFor(3, function() return get("Waiting") end) and (player.Character:GetPivot().Position - (Config.kitchenCFrame(mine) * Config.STATION).Position).Magnitude < 8)
+shot("cookagain", 0.4)
+check("the next dinner cooks from scratch", waitFor(30, function() return get("Level") == 25 end))
+check("a cooked dinner is x50 lucky", near(get("Luck"), 50), get("Luck"))
+tell("request", "Upgrade", "Ladle")
+check("Lucky Ladle: +25% luck", waitFor(2, function() return near(get("Luck"), 62.5) end), get("Luck"))
+tell("open", "Luck")
+shot("luck")
+tell("close")
+shot("serveit", 0.5)
+
+-- A big roll: a cutscene, then the whole rush is golden.
 local before = get("Tips")
-tell("request", "GoAgain")
-check("can go again straight away", waitFor(3, function() return get("Serving") end))
-check("second run also pays", waitFor(30, function() return get("RunOver") end) and near(get("Tips"), before * 2))
+rolls, luckyNumber = 0, 1204
+tell("act")
+check("Serve It goes to the counter and starts", waitFor(3, function() return get("Serving") end))
+check("a big roll holds the customers for its cutscene", not waitFor(3, function() return get("Tips") > before end))
+print("[PLAYTEST] SHOT livescene")
+check("then the customers come", waitFor(6, function() return get("Tips") > before end))
+shot("golden", 2)
+check("every Tip of the dinner is multiplied", waitFor(30, function() return get("RunOver") end) and near(get("Tips") - before, realRunTips * 5), get("Tips") - before)
+check("and it rolled only once", rolls == 1, rolls)
+check("best roll is remembered", get("BestRoll") == 1204 and player.leaderstats["Best Roll"].Value == 1204)
+shot("bigrunover", 0.2)
+
+-- Skipping the scene lets the run go on at once.
+tell("act")
+waitFor(30, function() return get("Level") == 25 end)
+before = get("Tips")
+tell("act")
+waitFor(3, function() return get("Serving") end)
+task.wait(0.8)
+tell("skip")
+check("a cutscene can be skipped", waitFor(1.5, function() return get("Tips") > before end))
+waitFor(30, function() return get("RunOver") end)
+luckyNumber = 7
 
 before = get("Tips")
 tell("request", "Upgrade", "Stool")
@@ -288,7 +429,8 @@ check("stool: +10% Heat for Tips", waitFor(2, function() return near(get("HeatRa
 tell("open", "Upgrades")
 shot("upgrades")
 
-move(Config.machineBay(1) * CFrame.new(0, 0, -5) * CFrame.Angles(0, math.pi, 0))
+move(Config.SpinCorner.Buddy * CFrame.new(0, 0, -5) * CFrame.Angles(0, math.pi, 0))
+tell("prompt", "Spin")
 tell("spinscreen")
 for _ = 1, 8 do
 	tell("request", "Spin", "Buddy", 1)
@@ -316,15 +458,26 @@ task.wait(2)
 tell("open", "Buddies")
 shot("buddies")
 tell("close")
-move(CFrame.new(0, Config.FLOOR_Y, -28) * CFrame.Angles(0, math.pi, 0))
+move(CFrame.new(0, Config.FLOOR_Y, 14) * CFrame.Angles(0, math.pi, 0))
 shot("followers", 1.5)
 
-move(Config.Chamber.cframe * CFrame.new(-10, 0, -8) * CFrame.Angles(0, math.pi, 0))
+move(Config.Chamber.cframe * Config.MEAL_PAD * CFrame.new(0, 0, -3.4) * CFrame.Angles(0, math.pi, 0))
 tell("prompt", "BuyMeal")
 check("Mystery Meal bought with Tips", waitFor(3, function() return get("HasMeal") end))
 local equipped = get("Equipped")
 local boost = get("HeatRate") / 11
-move(Config.Chamber.cframe * CFrame.new(3.5, 0, -3) * CFrame.Angles(0, math.pi, 0))
+move(Config.OVERLOAD_STAND)
+tell("prompt", "Overload")
+task.wait(2)
+check("Overload also needs a finished dinner", not get("Overloading") and get("Rebirths") == 0)
+move(atMicrowave(mine))
+tell("prompt", tostring(mine))
+waitFor(30, function() return get("Level") == 25 end)
+shot("overloadit", 0.5)
+tell("act")
+task.wait(1)
+check("Overload It goes to the chamber", (player.Character:GetPivot().Position - Config.OVERLOAD_STAND.Position).Magnitude < 5 and get("Level") == 25)
+shot("chamber", 0.2)
 tell("prompt", "Overload")
 check("Overload starts", waitFor(4, function() return get("Overloading") end))
 shot("overload", 1.5)
@@ -338,8 +491,21 @@ check("kitchen turns into a Family Kitchen by itself", waitFor(8, function() ret
 check("player is brought home to see it", (player.Character:GetPivot().Position - Config.kitchenCFrame(mine).Position).Magnitude < 26)
 shot("makeover", 0.4)
 
-tell("request", "Perk", "LuckyFork")
-check("Fork buys a perk", waitFor(2, function() return get("Forks") == 0 end))
+-- Head Start: at once for the dinner that is cooking, and for every one after it
+Config.PerkById.HeadStart.costs = { 1, 0, 0 }
+tell("request", "Perk", "HeadStart")
+check("Head Start 1: this dinner jumps to level 5", waitFor(2, function() return get("Forks") == 0 and get("Level") == 5 end), get("Level"))
+task.wait(0.3)
+tell("request", "Perk", "HeadStart")
+check("Head Start 2: level 10", waitFor(2, function() return get("Level") == 10 end), get("Level"))
+task.wait(0.3)
+tell("request", "Perk", "HeadStart")
+check("Head Start 3: level 15", waitFor(2, function() return get("Level") == 15 end), get("Level"))
+move(Config.serveStand(mine))
+tell("prompt", "Serve")
+check("the next dinner starts at level 15 too", waitFor(3, function() return get("Serving") and get("Dish") == 15 end) and get("Level") == 15, get("Level"))
+waitFor(30, function() return get("RunOver") end)
+check("and still does after the rush", get("Level") == 15, get("Level"))
 task.wait(0.5)
 tell("dot", "Perks")
 check("perk dot goes out with the last Fork", waitFor(2, function() return player:GetAttribute("TestDot") ~= nil end) and player:GetAttribute("TestDot") == false)

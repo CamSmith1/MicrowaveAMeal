@@ -12,6 +12,18 @@ function Format.number(value: number): string
 	return (text:gsub("%.?0+$", "")) .. SUFFIXES[group + 1]
 end
 
+-- 1204 becomes "1,204".
+function Format.commas(value: number): string
+	local digits = string.format("%d", value)
+	return (digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+end
+
+-- "x2.5", but "x10" and "x2,500" when there is nothing after the point.
+function Format.times(value: number): string
+	local tenths = math.floor(value * 10 + 0.5)
+	return "x" .. Format.commas(tenths // 10) .. (if tenths % 10 == 0 then "" else "." .. tenths % 10)
+end
+
 function Format.clock(seconds: number): string
 	local whole = math.max(0, math.ceil(seconds))
 	return string.format("%d:%02d", whole // 60, whole % 60)
