@@ -91,6 +91,7 @@ end
 export type Data = {
 	Level: number, -- the dinner that is cooking; serving it starts the next one from scratch
 	Heat: number,
+	Care: number, -- moments done for this dinner; each makes it luckier
 	Tips: number,
 	Rebirths: number,
 	Forks: number,
@@ -144,6 +145,8 @@ function Config.bestMachine(rebirths: number): number
 	return best
 end
 
+-- Spins this rare get a cutscene. Ten at a time or on Auto Spin, only Legendary and better do.
+Config.SPIN_SCENE = 4
 Config.BULK_SPINS = 10
 Config.PITY_SPINS = 50
 Config.PITY_RARITY = 4 -- Epic
@@ -297,36 +300,57 @@ function Config.flavour(data: Data, level: number): number
 	return flavourAt(level, data.Rebirths, 1 + 0.1 * data.Upgrades.Seasoning)
 end
 
--- Little things to do while waiting. Rewards are seconds of your own Heat; ignoring them costs nothing.
-Config.MOMENT_GAP = { min = 14, max = 22 }
--- `taps` is how many it takes; the Timer is stopped instead and graded below.
-export type Moment = { seconds: number, taps: number, reward: number, label: string, done: string }
+-- Little things to do while waiting. They pay seconds of your own Heat, and every one done makes this dinner a bit
+-- luckier. Ignoring them costs nothing.
+Config.MOMENT_GAP = { min = 5, max = 9 }
+Config.CARE_LUCK = 0.05
+Config.CARE_MAX = 10
+-- `seconds` is how long it stays, `fastest` as quick as anybody could honestly be. `taps` is for the ones that just
+-- need hitting. Client/MiniGames has the rest.
+export type Moment = { seconds: number, fastest: number, reward: number, title: string, done: string, taps: number? }
 Config.Moments = {
-	Spark = { seconds = 5, taps = 1, reward = 6, label = "TAP!", done = "Spark caught!" },
-	Boil = { seconds = 5, taps = 10, reward = 14, label = "BOILING!", done = "Saved the sauce!" },
-	Alarm = { seconds = 6, taps = 3, reward = 12, label = "SILENCE!", done = "Peace at last." },
-	Timer = { seconds = 5, taps = 0, reward = 0, label = "", done = "" },
+	Spark = { seconds = 5, fastest = 0, reward = 4, title = "TAP!", done = "Spark caught!", taps = 1 },
+	Boil = { seconds = 5, fastest = 0.35, reward = 8, title = "BOILING!", done = "Saved the sauce!", taps = 10 },
+	Alarm = { seconds = 6, fastest = 0.08, reward = 7, title = "SILENCE!", done = "Peace at last.", taps = 3 },
+	Fly = { seconds = 9, fastest = 0.08, reward = 8, title = "SWAT!", done = "It was only hungry.", taps = 3 },
+	Timer = { seconds = 5, fastest = 0, reward = 16, title = "STOP AT 1.00", done = "PERFECT!" },
+	Stir = { seconds = 9, fastest = 0.5, reward = 9, title = "STIR IT ROUND", done = "The cold bit has moved." },
+	Ice = { seconds = 8, fastest = 0.2, reward = 8, title = "BREAK THE ICE", done = "Hello in there!" },
+	Keypad = { seconds = 10, fastest = 0.2, reward = 10, title = "PUNCH IT IN", done = "Beep beep boop." },
+	Wipe = { seconds = 9, fastest = 0.4, reward = 9, title = "WIPE THE DOOR", done = "You can see it now. Sorry." },
+	Catch = { seconds = 7, fastest = 2, reward = 11, title = "CATCH THE POPCORN", done = "Caught %d of %d!" },
+	Quiz = { seconds = 12, fastest = 0.2, reward = 9, title = "QUICK QUESTION", done = "Correct! Somehow." },
 } :: { [string]: Moment }
-Config.MomentKinds = { "Spark", "Boil", "Alarm", "Timer" }
-Config.FASTEST_TAP = 0.04
+Config.MomentKinds = { "Spark", "Boil", "Alarm", "Fly", "Timer", "Stir", "Ice", "Keypad", "Wipe", "Catch", "Quiz" }
+Config.POPCORN = 8 -- pieces to catch
 Config.TIMER_TARGET = 1 -- stop the countdown here
 Config.TimerGrades = {
-	{ within = 0.1, reward = 25, name = "PERFECT!" },
-	{ within = 0.35, reward = 12, name = "Nice!" },
+	{ within = 0.1, reward = 16, name = "PERFECT!" },
+	{ within = 0.35, reward = 8, name = "Nice!" },
 }
 
--- `left` is what the countdown showed when it was stopped.
-function Config.momentReward(kind: string, left: number): (number, string)
+-- What a finished moment pays, and what to say about it. `answer` is whatever that kind sends back; `expected` is what
+-- the server asked for, if it asked for something.
+function Config.momentReward(kind: string, answer: unknown, expected: unknown): (number, string)
 	local moment = Config.Moments[kind]
-	if moment.taps > 0 then
-		return moment.reward, moment.done
-	end
-	for _, grade in Config.TimerGrades do
-		if math.abs(left - Config.TIMER_TARGET) <= grade.within then
-			return grade.reward, grade.name
+	if kind == "Timer" then
+		local left = if type(answer) == "number" then answer else math.huge
+		for _, grade in Config.TimerGrades do
+			if math.abs(left - Config.TIMER_TARGET) <= grade.within then
+				return grade.reward, grade.name
+			end
 		end
+		return 0, if left > Config.TIMER_TARGET then "Too early. Still frozen." else "Too late. Slightly burnt."
+	elseif kind == "Catch" then
+		local caught = if type(answer) == "number" and answer == answer then math.clamp(math.floor(answer), 0, Config.POPCORN) else 0
+		if caught * 2 < Config.POPCORN then
+			return 0, string.format("Only %d of %d. The floor is full.", caught, Config.POPCORN)
+		end
+		return math.round(moment.reward * caught / Config.POPCORN), string.format(moment.done, caught, Config.POPCORN)
+	elseif expected ~= nil and answer ~= expected then
+		return 0, if kind == "Quiz" then "Wrong. The microwave is disappointed." else "That is the code for soup."
 	end
-	return 0, if left > Config.TIMER_TARGET then "Too early. Still frozen." else "Too late. Slightly burnt."
+	return moment.reward, moment.done
 end
 
 -- 0:04 The Dinner Rush -----------------------------------------------------------------------------
@@ -389,7 +413,8 @@ end
 -- A dinner rolls "1 in N" once, just as serving starts. It stays that rare for the whole rush, and every Tip is
 -- multiplied by it.
 -- The odds are real. With luck x1, one dinner in N rolls 1 in N or better; luck x5 makes that five in N.
-export type Roll = { odds: number, name: string, mult: number, reveal: number, color: Color3, line: string }
+-- `reveal` is seconds of show once it is out. The biggest have an `interlude` before that.
+export type Roll = { odds: number, name: string, mult: number, reveal: number, interlude: number?, color: Color3, line: string }
 Config.Rolls = {
 	{ odds = 1, name = "Edible", mult = 1, reveal = 0, color = rgb(214, 204, 190), line = "" },
 	{ odds = 10, name = "Tasty", mult = 1.2, reveal = 0, color = rgb(140, 240, 110), line = "" },
@@ -399,6 +424,9 @@ Config.Rolls = {
 	{ odds = 1e5, name = "Supernova", mult = 100, reveal = 3.2, color = rgb(255, 104, 160), line = "Visible from several other kitchens." },
 	{ odds = 1e6, name = "Cosmic", mult = 500, reveal = 4, color = rgb(178, 128, 255), line = "The turntable stopped. Everything else is spinning." },
 	{ odds = 1e7, name = "Evenly Heated", mult = 2500, reveal = 6, color = rgb(255, 250, 236), line = "Even the middle is hot." },
+	{ odds = 1e8, name = "Glitched", mult = 1e4, reveal = 5, interlude = 3.4, color = rgb(255, 60, 214), line = "This dinner was not supposed to load." },
+	{ odds = 1e9, name = "Infinite", mult = 5e4, reveal = 6, interlude = 3.6, color = rgb(84, 240, 232), line = "It is microwaves all the way down." },
+	{ odds = 1e10, name = "Homemade", mult = 2.5e5, reveal = 9, interlude = 2.6, color = rgb(255, 206, 150), line = "Nobody microwaved this. Nobody knows how." },
 } :: { Roll }
 
 -- What a player hears as a dinner is rolled...
@@ -426,7 +454,7 @@ Config.MEAL_LUCK = 50
 Config.BEGINNER_LUCK = 4 -- on top, for a player's very first Dinner Rush
 function Config.dinnerLuck(data: Data, level: number): number
 	local cooked = (level - 1) / (Config.levelCap(data.Rebirths) - 1)
-	return (1 + (Config.MEAL_LUCK - 1) * cooked ^ 2) * Config.luckBoost(data) * (if data.RushDone then 1 else Config.BEGINNER_LUCK)
+	return (1 + (Config.MEAL_LUCK - 1) * cooked ^ 2) * (1 + Config.CARE_LUCK * data.Care) * Config.luckBoost(data) * (if data.RushDone then 1 else Config.BEGINNER_LUCK)
 end
 
 -- Everything bought for luck, multiplied together.
@@ -437,7 +465,7 @@ end
 
 -- `pick` is random between 0 and 1. Returns the N of "1 in N".
 function Config.roll(pick: number, luck: number): number
-	return math.floor(luck / math.max(pick, 1e-9))
+	return math.floor(luck / math.max(pick, 1e-13))
 end
 
 -- Which row of Config.Rolls a "1 in N" belongs to.
@@ -451,18 +479,21 @@ function Config.rollTier(n: number): number
 	return best
 end
 
+Config.EVENLY_HEATED = 8 -- the one where everything goes quiet
 -- Rolls below SCENE_TIER count up on a card; from there on they get a cutscene. Auto-Serve starts one row later,
 -- because it goes on in the background. From LOUD_TIER the whole server gets a message.
 Config.SCENE_TIER = 3
 Config.LOUD_TIER = 5
-Config.ROLL_SECONDS = 2 -- customers wait this long for a roll without a cutscene
+Config.ROLL_CLIMB = 1.2 -- seconds a roll without a cutscene counts up for
+Config.RESULT_HOLD = 1.2 -- every result then stays put this long, so there is time to read it
+Config.ROLL_SECONDS = Config.ROLL_CLIMB + Config.RESULT_HOLD + 0.4 -- customers wait for all of it
 Config.SCENE_INTRO = 0.5
 Config.SCENE_PER_ZERO = 0.6 -- every climb starts at the same speed, so nobody can tell how far it will go
 
 -- Seconds the number climbs for, and seconds the whole cutscene takes. The customers wait for it.
 function Config.sceneSeconds(n: number): (number, number)
-	local climb = Config.SCENE_PER_ZERO * math.log10(n)
-	return climb, Config.SCENE_INTRO + climb + Config.Rolls[Config.rollTier(n)].reveal
+	local climb, roll = Config.SCENE_PER_ZERO * math.log10(n), Config.Rolls[Config.rollTier(n)]
+	return climb, Config.SCENE_INTRO + climb + (roll.interlude or 0) + roll.reveal + Config.RESULT_HOLD
 end
 
 -- Two significant figures, so prices read like prices.
@@ -546,7 +577,7 @@ Config.Perks = {
 	{ id = "HotLeftovers", name = "Hot Leftovers", blurb = "Offline rate from 50% to 75%", costs = { 4 } },
 	{ id = "LongLeftovers", name = "Long Leftovers", blurb = "Offline limit from 8 hours to 12, then 16", costs = { 3, 3 } },
 	{ id = "QuickService", name = "Quick Service", blurb = "Customers served 20% faster, per level", costs = { 2, 2, 2 } },
-	{ id = "FourLeaf", name = "Four-Leaf Fork", blurb = "x1.5 dinner luck, per level", costs = { 1, 2, 3, 4, 5 }, luck = true },
+	{ id = "FourLeaf", name = "Four-Leaf Fork", blurb = "x1.5 dinner luck, per level", costs = { 1, 2, 3, 4, 5, 6, 7, 8 }, luck = true },
 	{ id = "LuckyFork", name = "Lucky Fork", blurb = "+10% luck on spins and dinners, per level", costs = { 1, 1, 1, 1, 1 }, luck = true },
 	{ id = "FourthBuddy", name = "Fourth Buddy", blurb = "One more Food Buddy slot", costs = { 8 } },
 } :: { Perk }

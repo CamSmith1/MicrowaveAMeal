@@ -12,6 +12,7 @@ local Images = require(script.Images)
 local Foods = require(Shared.Models.Foods)
 local Hud = require(script.Hud)
 local Panels = require(script.Panels)
+local Preview = require(script.Preview)
 local Scenery = require(script.Scenery)
 local Stations = require(script.Stations)
 local Overhead = require(script.Overhead)
@@ -45,6 +46,7 @@ Hud.toggleMusic = function()
 end
 Prompts.start()
 Moments.start(remotes.Moment, send)
+Preview.start(send)
 Surge.start(diner)
 Scenery.start(Panels.openSpin)
 Stations.start(diner:WaitForChild("Stations"))
@@ -52,7 +54,7 @@ People.start()
 
 remotes.Profile.OnClientEvent:Connect(function(data: Config.Data, canSpin: boolean)
 	Panels.setData(data, canSpin)
-	Scenery.refresh(data)
+	Scenery.setData(data)
 	Music.set(not data.MusicOff)
 	Hud.setMusic(not data.MusicOff)
 end)
@@ -117,6 +119,9 @@ remotes.Rolled.OnClientEvent:Connect(function(result: Config.Rolled)
 		if result.scene then
 			Rush.celebrate(result)
 		end
+	elseif not result.scene then
+		local roll = Config.Rolls[result.tier]
+		Hud.toast(string.format("Auto-Serve rolled 1 in %s: %s, %s Tips", Format.commas(result.roll), roll.name, Format.times(roll.mult)), roll.color, Config.ROLL_CLIMB + Config.RESULT_HOLD)
 	end
 end)
 -- ...and then the customers.
@@ -196,20 +201,34 @@ remotes.Home.OnClientEvent:Connect(function(kitchen: number)
 	workspace.CurrentCamera.CFrame = CFrame.lookAt((frame * CFrame.new(0, 8, -20)).Position, (frame * CFrame.new(0, 5, 0)).Position)
 end)
 
+-- With streaming, parts of the restaurant can turn up late. Only what needs them waits for them, not the whole screen.
+local serve: ProximityPrompt? = nil
+local dial: ProximityPrompt? = nil
+local function refreshDial()
+	if dial then
+		dial.Enabled = not player:GetAttribute("Overloading")
+	end
+end
+player:GetAttributeChangedSignal("Overloading"):Connect(refreshDial)
+task.spawn(function()
+	serve = diner:WaitForChild("Dinner Rush"):WaitForChild("ServePad"):WaitForChild("Serve") :: ProximityPrompt
+end)
+task.spawn(function()
+	dial = diner:WaitForChild("Overload Chamber"):WaitForChild("Dial"):WaitForChild("Overload") :: ProximityPrompt
+	refreshDial()
+end)
+
 -- The counter only offers to serve what you could serve.
-local serve = diner:WaitForChild("Dinner Rush"):WaitForChild("ServePad"):WaitForChild("Serve") :: ProximityPrompt
 local function refreshServe()
+	if not serve then
+		return
+	end
 	local level, rebirths = player:GetAttribute("Level") :: number?, player:GetAttribute("Rebirths") :: number?
 	serve.Enabled = level ~= nil and rebirths ~= nil and not Config.isFrozen(rebirths, level) and not player:GetAttribute("Serving")
 	local spokenFor = player:GetAttribute("HasMeal") and rebirths and level and level >= Config.levelCap(rebirths)
 	serve.ActionText = if spokenFor then "Serve it anyway?" else "Serve your dinner"
 	serve.ObjectText = if spokenFor then "It is for the Overload" else "Luck " .. Format.times(player:GetAttribute("Luck") :: number? or 1)
 end
-
-local dial = diner:WaitForChild("Overload Chamber"):WaitForChild("Dial"):WaitForChild("Overload") :: ProximityPrompt
-player:GetAttributeChangedSignal("Overloading"):Connect(function()
-	dial.Enabled = not player:GetAttribute("Overloading")
-end)
 
 Hud.intro()
 task.spawn(Images.preload)
@@ -222,7 +241,6 @@ end)
 while true do
 	Hud.update()
 	Panels.update()
-	Moments.update()
 	refreshServe()
 	task.wait(0.1)
 end

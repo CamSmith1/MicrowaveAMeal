@@ -10,6 +10,7 @@ local ProfileStore = require(script.Parent.Libs.ProfileStore)
 local TEMPLATE: Config.Data = {
 	Level = 1,
 	Heat = 0,
+	Care = 0,
 	Tips = 0,
 	Rebirths = 0,
 	Forks = 0,

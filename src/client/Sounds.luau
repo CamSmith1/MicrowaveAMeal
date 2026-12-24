@@ -23,6 +23,10 @@ local SPECS: { [string]: Spec } = {
 	powerdown = { id = 9117871125, volume = 0.35, speed = 0.9 },
 	-- Kitchen makeover
 	whoosh = { id = 9120718279, volume = 0.6, speed = 0.9 },
+	-- Things to do while waiting
+	fly = { id = 9114505206, volume = 0.3, speed = 1, looped = true },
+	ice = { id = 9114858583, volume = 0.5, speed = 1.3 },
+	squeak = { id = 9118740884, volume = 0.3, speed = 1.2 },
 	-- Cutscenes for big rolls
 	drumroll = { id = 1842251033, volume = 0.5, speed = 1 },
 	boom = { id = 9125484367, volume = 0.8, speed = 1 },
@@ -33,6 +37,12 @@ local SPECS: { [string]: Spec } = {
 	prize = { id = 1845411858, volume = 0.5, speed = 1 }, -- "Top Prize"
 	triumph = { id = 1836473422, volume = 0.55, speed = 1 }, -- "Victory Fanfare Sting"
 	hallelujah = { id = 1835800453, volume = 0.6, speed = 1 }, -- "Messiah Hallelujah"
+	static = { id = 9120426781, volume = 0.4, speed = 1 },
+	buzzer = { id = 9113086633, volume = 0.3, speed = 0.7 },
+	wormhole = { id = 9119436998, volume = 0.6, speed = 1 },
+	musicbox = { id = 103933383899557, volume = 0.6, speed = 1 }, -- "Fairy Music Box"
+	vend = { id = 9113704199, volume = 0.6, speed = 1 },
+	steam = { id = 9116495722, volume = 0.45, speed = 1 },
 	-- Menus and the diner
 	register = { id = 9113728049, volume = 0.45, speed = 1.1 }, -- cash register
 	beep = { id = 9114214826, volume = 0.35, speed = 1.2 }, -- button click

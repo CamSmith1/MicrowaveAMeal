@@ -1,7 +1,7 @@
 # Builds one test place per part, plays them side by side in new Studio windows, saves screenshots and
 # prints results. Only the Studio processes started here are closed afterwards.
-# One part only: -Parts extras
-param([string]$OutDir = "$env:TEMP\microwave-playtest", [int]$TimeoutSeconds = 420, [string[]]$Parts = @('loop', 'extras', 'rolls', 'look'))
+# One part only: -Parts extras. Two players at once: -Parts duo, which needs about 5 GB of free memory.
+param([string]$OutDir = "$env:TEMP\microwave-playtest", [int]$TimeoutSeconds = 580, [string[]]$Parts = @('loop', 'extras', 'rolls', 'trouble', 'look'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -40,7 +40,15 @@ public static class Shot {
 try {
   Copy-Item (Join-Path $PSScriptRoot 'RunPlaytestPlugin.lua') $plugin -Force
   $started = Get-Date
-  foreach ($run in $runs) { $run.Proc = Start-Process $studio.FullName -ArgumentList "`"$($run.Place)`"" -PassThru }
+  foreach ($run in $runs) {
+    $arguments = "`"$($run.Place)`""
+    if ($run.Part -eq 'duo') {
+      # A server without an editor window, which starts two players itself. What it opens is Studio's own copy for local servers.
+      Copy-Item $run.Place "$env:LOCALAPPDATA\Roblox\server.rbxl" -Force
+      $arguments = "-task StartServer -localProjectFile `"$($run.Place.Replace('\', '/'))`" -placeId 0 -universeId 0 -placeVersion 0 -creatorId 0 -creatorType 0 -port 0 -numTestServerPlayersUponStartup 2"
+    }
+    $run.Proc = Start-Process $studio.FullName -ArgumentList $arguments -PassThru
+  }
   $deadline = $started.AddSeconds($TimeoutSeconds)
   while (($runs | Where-Object { -not $_.Done -and -not $_.Proc.HasExited }) -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 300
@@ -56,7 +64,7 @@ try {
         $line = ($lines[$run.Seen] -replace '^.*?\[PLAYTEST\]', "[$($run.Part)]").Trim()
         $line
         if ($line -cmatch 'SHOT (\w+)') { $run.Proc.Refresh(); [Shot]::Save($run.Proc.MainWindowHandle, (Join-Path $OutDir "$($Matches[1]).png")) }
-        if ($line -cmatch 'FINISHED') { $run.Done = $true }
+        if ($line -cmatch 'FINISHED' -or ($run.Part -eq 'duo' -and $line -cmatch 'DONE ')) { $run.Done = $true }
       }
     }
   }
@@ -64,12 +72,16 @@ try {
     if (-not $run.Done) { "[$($run.Part)] FAIL did not finish"; $run.Proc.Refresh(); if (-not $run.Proc.HasExited) { [Shot]::Save($run.Proc.MainWindowHandle, (Join-Path $OutDir "timeout-$($run.Part).png")) } }
     "--- $($run.Part): warnings and errors during play"
     if (-not $run.Log) { continue }
-    $playing = $false
+    $playing = $run.Part -eq 'duo'
     Read-Log $run.Log |
       ForEach-Object { if ($_ -match 'initiatePlaySolo') { $playing = $true }; if ($playing) { $_ } } |
       Where-Object { $_ -match '(Error|Warning) \[FLog::(Output|Creator)|\[Images\]' -and $_ -notmatch 'PLAYTEST|telemetry|Hello |203785492|Wrap-deformer|leaving' } | Select-Object -First 30
   }
 } finally {
   if (Test-Path $plugin) { Remove-Item $plugin }
-  foreach ($run in $runs) { if ($run.Proc -and -not $run.Proc.HasExited) { Stop-Process -Id $run.Proc.Id -Force } }
+  foreach ($run in $runs) {
+    if ($run.Proc -and -not $run.Proc.HasExited) { Stop-Process -Id $run.Proc.Id -Force }
+    # The two players are windows of their own.
+    Get-CimInstance Win32_Process -Filter "Name='RobloxStudioBeta.exe'" | Where-Object { $_.CommandLine -like "*playtest-$($run.Part).rbxl*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  }
 }

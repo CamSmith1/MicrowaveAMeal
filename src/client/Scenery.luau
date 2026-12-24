@@ -13,14 +13,24 @@ local Images = require(script.Parent.Images)
 
 local Scenery = {}
 
-local function onTagged(tag: string, callback: (BasePart) -> ())
-	CollectionService:GetInstanceAddedSignal(tag):Connect(function(instance)
-		callback(instance :: BasePart)
-	end)
+-- Once for each, however often it streams out and back in.
+function Scenery.onTagged(tag: string, callback: (any) -> ())
+	local seen: { [Instance]: boolean } = {}
+	local function add(instance: Instance)
+		if not seen[instance] then
+			seen[instance] = true
+			instance.Destroying:Once(function()
+				seen[instance] = nil
+			end)
+			callback(instance)
+		end
+	end
+	CollectionService:GetInstanceAddedSignal(tag):Connect(add)
 	for _, instance in CollectionService:GetTagged(tag) do
-		callback(instance :: BasePart)
+		task.spawn(add, instance)
 	end
 end
+local onTagged = Scenery.onTagged
 
 local function surface(target: BasePart, face: Enum.NormalId, pixels: number): SurfaceGui
 	local gui = Instance.new("SurfaceGui")
@@ -109,6 +119,22 @@ end
 
 local bodies: { BasePart } = {} -- of the spin machines
 local fans: { Model } = {}
+local meal: ProximityPrompt? = nil -- where the Mystery Meal is sold
+local save: Config.Data? = nil
+
+local function refresh()
+	if not save then
+		return
+	end
+	-- The machines wear the colour of the best one you have opened.
+	for _, body in bodies do
+		body.Color = Config.Machines[Config.bestMachine(save.Rebirths)].color
+	end
+	-- Prompts on your own screen say what the meal costs you.
+	if meal then
+		meal.ActionText = if save.HasMeal then "Already bought" else "Buy for " .. Format.number(Config.mysteryCost(save.Rebirths)) .. " Tips"
+	end
+end
 
 function Scenery.start(openSpin: (string) -> ())
 	onTagged("FloorTexture", function(floor)
@@ -138,6 +164,7 @@ function Scenery.start(openSpin: (string) -> ())
 		local body = model:FindFirstChild("Body") :: BasePart?
 		if body then
 			table.insert(bodies, body)
+			refresh()
 		end
 		model:PivotTo(block.CFrame * CFrame.new(0, -block.Size.Y / 2 + 0.1, 0))
 		model.Parent = workspace
@@ -147,12 +174,15 @@ function Scenery.start(openSpin: (string) -> ())
 		end)
 	end)
 
-	CollectionService:GetInstanceAddedSignal("Fan"):Connect(function(fan)
-		table.insert(fans, fan :: Model)
+	onTagged("Fan", function(fan)
+		table.insert(fans, fan)
 	end)
-	for _, fan in CollectionService:GetTagged("Fan") do
-		table.insert(fans, fan :: Model)
-	end
+
+	-- Can turn up after the save does.
+	task.spawn(function()
+		meal = workspace:WaitForChild("Diner"):WaitForChild("Overload Chamber"):WaitForChild("MealPad"):WaitForChild("BuyMeal") :: ProximityPrompt
+		refresh()
+	end)
 end
 
 function Scenery.update(dt: number)
@@ -161,17 +191,9 @@ function Scenery.update(dt: number)
 	end
 end
 
-function Scenery.refresh(data: Config.Data)
-	-- The machines wear the colour of the best one you have opened.
-	for _, body in bodies do
-		body.Color = Config.Machines[Config.bestMachine(data.Rebirths)].color
-	end
-	-- Prompts on your own screen say what the meal costs you.
-	local diner = workspace:FindFirstChild("Diner")
-	local meal = diner and diner:FindFirstChild("BuyMeal", true)
-	if meal and meal:IsA("ProximityPrompt") then
-		meal.ActionText = if data.HasMeal then "Already bought" else "Buy for " .. Format.number(Config.mysteryCost(data.Rebirths)) .. " Tips"
-	end
+function Scenery.setData(new: Config.Data)
+	save = new
+	refresh()
 end
 
 return Scenery

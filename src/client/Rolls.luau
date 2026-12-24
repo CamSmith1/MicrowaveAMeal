@@ -1,5 +1,7 @@
 --!strict
 -- The card for a Dinner Rush: how rare this dinner rolled, and so what every Tip is multiplied by.
+-- A roll without a cutscene counts up big in the middle of the screen, stays there long enough to read, and then
+-- moves down out of the way.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
@@ -12,7 +14,9 @@ local Sounds = require(script.Parent.Sounds)
 local Ui = require(script.Parent.Ui)
 
 local make, text = Ui.make, Ui.text
-local COUNT_UP = 1.3 -- seconds a roll without a cutscene climbs for
+local SETTLE = 0.35 -- seconds it takes to move down
+local CENTRE = UDim2.fromScale(0.5, 0.56)
+local CENTRE_SCALE = 1.4
 local POP = TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 
 local Rolls = {}
@@ -24,6 +28,7 @@ local landed = true
 
 local border = Ui.border(5)
 local card = make("Frame", { Name = "RollCard", AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(600, 94), BackgroundColor3 = Color3.fromRGB(44, 24, 20), Visible = false, Parent = Hud.gui }, { Ui.round(24), border })
+local cardScale = make("UIScale", { Parent = card })
 local number = text({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(200, 37), Size = UDim2.fromOffset(360, 54), Text = "", Parent = card })
 local numberScale = make("UIScale", { Parent = number })
 local prize = text({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(484, 37), Size = UDim2.fromOffset(204, 50), Text = "", Parent = card })
@@ -67,12 +72,16 @@ function Rolls.update()
 	if not now then
 		return
 	end
-	-- Below the customers, and above the button that turns up when they are gone.
-	card.Position = UDim2.new(0.5, 0, 1, if player:GetAttribute("RunOver") then -226 else -154)
+	-- It ends up below the customers, and above the button that turns up when they are gone.
+	local age = os.clock() - startedAt
+	local settled = math.clamp((age - Config.ROLL_CLIMB - Config.RESULT_HOLD) / SETTLE, 0, 1)
+	settled = settled * settled * (3 - 2 * settled)
+	card.Position = CENTRE:Lerp(UDim2.new(0.5, 0, 1, if player:GetAttribute("RunOver") then -226 else -154), settled)
+	cardScale.Scale = CENTRE_SCALE + (1 - CENTRE_SCALE) * settled
 	if landed then
 		return
 	end
-	local x = math.clamp((os.clock() - startedAt) / COUNT_UP, 0, 1)
+	local x = math.clamp(age / Config.ROLL_CLIMB, 0, 1)
 	local value = if x >= 1 then now.roll else math.floor(now.roll ^ (1 - (1 - x) ^ 2))
 	number.Text = "1 in " .. Format.commas(value)
 	local tier = Config.rollTier(value)

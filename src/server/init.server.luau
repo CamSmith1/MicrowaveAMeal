@@ -10,6 +10,7 @@ local RunService = game:GetService("RunService")
 
 local Config = require(ReplicatedStorage.Shared.Config)
 local Format = require(ReplicatedStorage.Shared.Format)
+local Quiz = require(ReplicatedStorage.Shared.Quiz)
 local Analytics = require(script.Analytics)
 local Leaderboard = require(script.Leaderboard)
 local Saves = require(script.Saves)
@@ -19,7 +20,7 @@ local World = require(script.World)
 local REQUEST_COOLDOWN = 0.12
 local DINGS_PER_DINNER = 25
 
-type Moment = { kind: string, startedAt: number }
+type Moment = { kind: string, startedAt: number, expected: unknown }
 -- A dinner on its way to customers. It has already left the save, so whatever ends the run, it is gone.
 type Run = {
 	level: number,
@@ -43,6 +44,7 @@ type Session = {
 	runOver: boolean, -- the last counter run ended and the player has not left yet
 	moment: Moment?, -- something to tap while waiting
 	nextMoment: number,
+	lastKind: string, -- so the same one does not come twice in a row
 	overloadEndsAt: number?,
 	secret: number, -- which secret dinner is in the microwave, 0 for none
 	friends: { [Player]: boolean }, -- friends in this server
@@ -233,6 +235,20 @@ local function endMoment(session: Session)
 	session.nextMoment = os.clock() + random:NextNumber(Config.MOMENT_GAP.min, Config.MOMENT_GAP.max)
 end
 
+local function startMoment(session: Session, kind: string)
+	session.lastKind = kind
+	-- Two of them are questions: what the player sees, and the answer that counts.
+	local ask: any, expected: any = nil, nil
+	if kind == "Keypad" then
+		ask = string.format("%d%d%d", random:NextInteger(1, 9), random:NextInteger(0, 5), random:NextInteger(0, 9))
+		expected = ask
+	elseif kind == "Quiz" then
+		ask, expected = random:NextInteger(1, #Quiz), 1
+	end
+	session.moment = { kind = kind, startedAt = os.clock(), expected = expected }
+	momentRemote:FireClient(session.player, "Start", kind, ask)
+end
+
 local function stepMoment(session: Session)
 	local data, moment = session.data, session.moment
 	if data.Level >= Config.levelCap(data.Rebirths) then
@@ -245,9 +261,12 @@ local function stepMoment(session: Session)
 			endMoment(session)
 		end
 	elseif os.clock() >= session.nextMoment then
-		local kind = Config.MomentKinds[random:NextInteger(1, #Config.MomentKinds)]
-		session.moment = { kind = kind, startedAt = os.clock() }
-		momentRemote:FireClient(session.player, "Start", kind)
+		local kinds = Config.MomentKinds
+		local kind = kinds[random:NextInteger(1, #kinds)]
+		if kind == session.lastKind then
+			kind = kinds[table.find(kinds, kind) :: number % #kinds + 1]
+		end
+		startMoment(session, kind)
 	end
 end
 
@@ -382,6 +401,8 @@ local function takeDinner(session: Session, auto: boolean): Run
 	data.RushDone = true
 	data.Level = Config.startLevel(data)
 	data.Heat = 0
+	data.Care = 0
+	session.dirty = true
 	session.secret = 0
 
 	local scene = tier >= Config.SCENE_TIER
@@ -472,6 +493,7 @@ local function buyMeal(session: Session)
 	end
 	data.Tips -= cost
 	data.HasMeal = true
+	session.dirty = true
 	Analytics.step(session.player, data, "First Mystery Meal")
 	notify(session, "Mystery Meal bought. Do not ask what is in it.")
 end
@@ -515,6 +537,7 @@ local function finishOverload(session: Session)
 	session.secret = 0
 	session.autoRun = nil
 	data.Heat = 0
+	data.Care = 0
 	data.Tips = data.Tips * 0.05 * data.Perks.DeepPockets
 	data.HasMeal = false
 	for id in data.Upgrades do
@@ -682,27 +705,38 @@ function handlers.Daily(session)
 	notify(session, string.format("Day %d reward claimed!", day))
 end
 
--- The client says where it stopped the countdown; the server only accepts what its own clock allows.
-function handlers.Moment(session, left)
+-- The client says how it went; the server only accepts what its own clock allows.
+function handlers.Moment(session, answer)
 	local moment = session.moment
 	if not moment or not session.waiting then
 		return
 	end
-	local shown = if type(left) == "number" then left else math.huge
-	local elapsed = os.clock() - moment.startedAt
-	local seconds, message = Config.momentReward(moment.kind, shown)
-	local rules = Config.Moments[moment.kind]
-	local possible = if moment.kind == "Timer"
-		then math.abs(rules.seconds - shown - elapsed) <= 1
-		else elapsed >= (rules.taps - 1) * Config.FASTEST_TAP
+	local rules, elapsed = Config.Moments[moment.kind], os.clock() - moment.startedAt
+	local seconds, message = Config.momentReward(moment.kind, answer, moment.expected)
+	local possible = elapsed >= rules.fastest
+	if moment.kind == "Timer" then
+		possible = type(answer) == "number" and math.abs(rules.seconds - answer - elapsed) <= 1
+	end
 	if not possible then
 		seconds, message = 0, "The microwave lost count."
 	end
 	session.moment = nil
 	endMoment(session)
-	momentRemote:FireClient(session.player, "Result", seconds, message)
+	momentRemote:FireClient(session.player, "Result", seconds, message, session.data.Care < Config.CARE_MAX)
 	if seconds > 0 then
+		session.data.Care = math.min(Config.CARE_MAX, session.data.Care + 1)
 		earnHeat(session, seconds * heatRate(session))
+	end
+end
+
+-- From the test panel, which only Studio has.
+function handlers.TestMoment(session, kind)
+	if RunService:IsStudio() and type(kind) == "string" and Config.Moments[kind] then
+		if session.waiting then
+			startMoment(session, kind)
+		else
+			notify(session, "Start cooking first, then try it.")
+		end
 	end
 end
 
@@ -896,6 +930,7 @@ local function onJoin(player: Player)
 		runOver = false,
 		moment = nil,
 		nextMoment = 0,
+		lastKind = "",
 		overloadEndsAt = nil,
 		secret = 0,
 		friends = {},

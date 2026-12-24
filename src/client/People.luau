@@ -1,10 +1,10 @@
 --!strict
 -- Block people: the customers in your queue and the regulars at the tables. Everyone here is local to one screen.
-local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local ModelBuilder = require(Shared.ModelBuilder)
+local Scenery = require(script.Parent.Scenery)
 
 local rgb = Color3.fromRGB
 local SKINS = { rgb(255, 213, 170), rgb(224, 172, 125), rgb(160, 108, 72), rgb(105, 70, 50) }
@@ -57,16 +57,12 @@ type Regular = { model: Model, seat: CFrame, phase: number }
 local regulars: { Regular } = {}
 
 function People.start()
-	local function add(marker: Instance)
-		local seat, index = marker :: BasePart, marker:GetAttribute("Regular") :: number
+	Scenery.onTagged("Regular", function(marker: BasePart)
+		local index = marker:GetAttribute("Regular") :: number
 		local model = People.build(Random.new(index * 97), false, true)
 		model.Parent = workspace
-		table.insert(regulars, { model = model, seat = seat.CFrame, phase = index * 1.9 })
-	end
-	CollectionService:GetInstanceAddedSignal("Regular"):Connect(add)
-	for _, marker in CollectionService:GetTagged("Regular") do
-		add(marker)
-	end
+		table.insert(regulars, { model = model, seat = marker.CFrame, phase = index * 1.9 })
+	end)
 end
 
 function People.update()

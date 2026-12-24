@@ -24,6 +24,16 @@ function Format.times(value: number): string
 	return "x" .. Format.commas(tenths // 10) .. (if tenths % 10 == 0 then "" else "." .. tenths % 10)
 end
 
+-- "12%", "0.031%", and "1 in 2.4M" once the zeros stop meaning anything.
+function Format.chance(share: number): string
+	if share >= 0.995 then
+		return "100%"
+	elseif share < 1e-5 then
+		return "1 in " .. Format.number(1 / share)
+	end
+	return string.format("%.2g%%", share * 100)
+end
+
 function Format.clock(seconds: number): string
 	local whole = math.max(0, math.ceil(seconds))
 	return string.format("%d:%02d", whole // 60, whole % 60)

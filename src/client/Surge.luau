@@ -21,10 +21,14 @@ function Surge.start(diner: Instance)
 		TweenService:Create(tint, TweenInfo.new(seconds), { Brightness = brightness, TintColor = color }):Play()
 		task.wait(seconds)
 	end
+	-- Each lamp remembers its own brightness, because some turn up in the middle of a surge: whoever joins during one
+	-- has none at first.
 	local function lamps(scale: number)
 		for _, light in diner:WaitForChild("Restaurant"):GetDescendants() do
 			if light:IsA("PointLight") then
-				light.Brightness *= scale
+				local calm = light:GetAttribute("Calm") :: number? or light.Brightness
+				light:SetAttribute("Calm", calm)
+				light.Brightness = calm * scale
 			end
 		end
 	end
@@ -46,7 +50,7 @@ function Surge.start(diner: Instance)
 			end
 		else
 			Sounds.play("powerdown")
-			lamps(1 / LAMP_BOOST)
+			lamps(1)
 			to(1, 0, Color3.new(1, 1, 1))
 		end
 	end

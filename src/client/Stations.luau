@@ -77,6 +77,7 @@ local function buildModel(station: Model, home: CFrame, tier: number): (Model, B
 end
 
 local function add(station: Model)
+	local prompt = station:WaitForChild("Mat"):WaitForChild("Wait") :: ProximityPrompt
 	if views[station] then
 		return
 	end
@@ -94,7 +95,7 @@ local function add(station: Model)
 	local model, turntable, screen, light = buildModel(station, home, tier)
 	views[station] = {
 		station = station,
-		prompt = station:WaitForChild("Mat"):WaitForChild("Wait") :: ProximityPrompt,
+		prompt = prompt,
 		home = home,
 		tier = tier,
 		model = model,
@@ -121,7 +122,7 @@ function Stations.start(folder: Instance)
 		add(child :: Model)
 	end)
 	for _, child in folder:GetChildren() do
-		add(child :: Model)
+		task.spawn(add, child :: Model)
 	end
 end
 

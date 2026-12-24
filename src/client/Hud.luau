@@ -43,7 +43,7 @@ local scale = make("UIScale", { Parent = gui })
 local movers: { (compact: boolean) -> () } = {}
 
 -- Top: hint and run counter --------------------------------------------------------
-local hintPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(620, 38), BackgroundColor3 = Color3.fromRGB(44, 24, 20), BackgroundTransparency = 0.25, Parent = gui }, { Ui.round(19) })
+local hintPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(620, 38), BackgroundColor3 = Color3.fromRGB(44, 24, 20), BackgroundTransparency = 0.1, Parent = gui }, { Ui.round(19) })
 local hint = text({ Position = UDim2.fromOffset(18, 7), Size = UDim2.new(1, -36, 1, -14), TextColor3 = Ui.WHITE, Text = "", Parent = hintPill })
 
 local runPill = make("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 52), Size = UDim2.fromOffset(480, 52), BackgroundColor3 = Ui.RED, Visible = false, Parent = gui }, { Ui.round(26), Ui.border(4) })

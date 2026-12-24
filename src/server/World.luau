@@ -157,6 +157,31 @@ local function seat(parent: Instance, cframe: CFrame)
 end
 
 -- The room -------------------------------------------------------------------------------------------------
+-- All light is set here, whatever the place came with. A Roblox template has a blue sky that shines into the room
+-- until the engine has caught up with the camera, so after every cutscene, and haze that washes the cutscenes out.
+local function light()
+	for _, thing in Lighting:GetChildren() do
+		if thing:IsA("Atmosphere") or thing:IsA("PostEffect") then
+			thing:Destroy()
+		end
+	end
+	Lighting.EnvironmentDiffuseScale, Lighting.EnvironmentSpecularScale = 0, 0
+	Lighting.Ambient, Lighting.OutdoorAmbient = rgb(145, 133, 125), rgb(155, 143, 135)
+	Lighting.Brightness = 1.8
+	local bloom = Instance.new("BloomEffect")
+	bloom.Name = "SoftGlow"
+	bloom.Intensity = 0.3
+	bloom.Size = 18
+	bloom.Threshold = 1.7
+	bloom.Parent = Lighting
+	local warmth = Instance.new("ColorCorrectionEffect")
+	warmth.Name = "Warmth"
+	warmth.TintColor = rgb(255, 246, 234)
+	warmth.Saturation = 0.1
+	warmth.Contrast = 0.06
+	warmth.Parent = Lighting
+end
+
 local function buildRoom(map: Instance): Folder
 	local room = Instance.new("Folder")
 	room.Name = "Restaurant"
@@ -267,18 +292,6 @@ local function buildRoom(map: Instance): Folder
 		poster(room, Config.KITCHEN_COUNT + index, Config.kitchenCFrame(index) * CFrame.new(0, 14.3, Config.KITCHEN_SIZE.Z / 2 - 0.2), 0.46)
 	end
 
-	local bloom = Instance.new("BloomEffect")
-	bloom.Name = "SoftGlow"
-	bloom.Intensity = 0.3
-	bloom.Size = 18
-	bloom.Threshold = 1.7
-	bloom.Parent = Lighting
-	local warmth = Instance.new("ColorCorrectionEffect")
-	warmth.Name = "Warmth"
-	warmth.TintColor = rgb(255, 246, 234)
-	warmth.Saturation = 0.1
-	warmth.Contrast = 0.06
-	warmth.Parent = Lighting
 	room.Parent = map
 	return room
 end
@@ -287,15 +300,18 @@ end
 -- The menu over the counter: every way a dinner can roll, and what it does to your Tips.
 local function menuBoard(target: BasePart)
 	local gui = signFace(target)
-	signText(gui, "TODAY'S LUCK", UDim2.fromScale(0.03, 0.04), UDim2.fromScale(0.94, 0.2), YELLOW)
+	signText(gui, "TODAY'S LUCK", UDim2.fromScale(0.03, 0.03), UDim2.fromScale(0.94, 0.16), YELLOW)
+	local rows = math.ceil((#Config.Rolls - 1) / 2)
 	for i = 2, #Config.Rolls do
-		local roll = Config.Rolls[i]
-		local x, y = if i <= 5 then 0.03 else 0.52, 0.27 + (i - 2) % 4 * 0.175
-		signText(gui, roll.name, UDim2.fromScale(x, y), UDim2.fromScale(0.18, 0.15), roll.color).TextXAlignment = Enum.TextXAlignment.Left
-		signText(gui, "1 in " .. Format.commas(roll.odds), UDim2.fromScale(x + 0.19, y), UDim2.fromScale(0.15, 0.15), WHITE)
-		signText(gui, Format.times(roll.mult) .. " Tips", UDim2.fromScale(x + 0.35, y), UDim2.fromScale(0.11, 0.15), roll.color).TextXAlignment = Enum.TextXAlignment.Right
+		local roll, long = Config.Rolls[i], i - 2 >= rows -- the numbers in the second column are far longer
+		local function cell(content: string, x: number, width: number, color: Color3): TextLabel
+			return signText(gui, content, UDim2.fromScale(x, 0.21 + (i - 2) % rows * 0.69 / rows), UDim2.fromScale(width, 0.12), color)
+		end
+		cell(roll.name, if long then 0.45 else 0.03, 0.15, roll.color).TextXAlignment = Enum.TextXAlignment.Left
+		cell("1 in " .. Format.commas(roll.odds), if long then 0.605 else 0.17, if long then 0.2 else 0.13, WHITE)
+		cell(Format.times(roll.mult) .. " Tips", if long then 0.81 else 0.3, if long then 0.16 else 0.11, roll.color).TextXAlignment = Enum.TextXAlignment.Right
 	end
-	signText(gui, "Odds at luck x1. Luck x10 makes them ten times as likely.", UDim2.fromScale(0.52, 0.82), UDim2.fromScale(0.46, 0.1), CREAM)
+	signText(gui, "Odds at luck x1. Luck x10 makes them ten times as likely.", UDim2.fromScale(0.2, 0.9), UDim2.fromScale(0.6, 0.08), CREAM)
 end
 
 local function buildCounter(map: Instance): ProximityPrompt
@@ -341,10 +357,10 @@ local function buildCounter(map: Instance): ProximityPrompt
 	mat(folder, "QueueMat", at(0, 0.13, 0.6).Position, 12, 2.6, RED, "ORDER HERE")
 
 	-- Hung high enough that a cook looks out underneath it
-	local board = trim(folder, "MenuBoard", Vector3.new(22, 3.9, 0.4), at(0, 14.1, 3.4), DARK)
+	local board = trim(folder, "MenuBoard", Vector3.new(22, 4.5, 0.4), at(0, 14.35, 3.4), DARK)
 	menuBoard(board)
 	sign(board, "SMILE!  They can smell fear.", YELLOW, Enum.NormalId.Back)
-	trim(folder, "BoardFrame", Vector3.new(22.7, 4.5, 0.26), board.CFrame, GOLD)
+	trim(folder, "BoardFrame", Vector3.new(22.7, 5.1, 0.26), board.CFrame, GOLD)
 	local strip = trim(folder, "BoardLight", Vector3.new(21, 0.16, 0.5), at(0, 11.7, 3.4), rgb(255, 190, 110), Enum.Material.Neon)
 	for _, x in { -6, 6 } do
 		glow(trim(folder, "Lamp", Vector3.one * 0.2, strip.CFrame * CFrame.new(x, -0.4, 0), YELLOW), rgb(255, 200, 130), 14, 0.4)
@@ -496,6 +512,7 @@ function World.build(): Built
 
 	local map = Instance.new("Folder")
 	map.Name = "Diner"
+	light()
 	local room = buildRoom(map)
 
 	-- Inside the front door, looking in, with room for the camera behind

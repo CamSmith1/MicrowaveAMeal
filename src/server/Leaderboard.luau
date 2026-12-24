@@ -1,8 +1,10 @@
 --!strict
--- The "most rebirths" board. Unpublished places have no DataStores, so they rank this server only.
+-- The "most rebirths" board. Without DataStores, in an unpublished place or in Studio, it ranks this server only.
 local DataStoreService = game:GetService("DataStoreService")
 local RunService = game:GetService("RunService")
 local UserService = game:GetService("UserService")
+
+local ProfileStore = require(script.Parent.Libs.ProfileStore)
 
 local ROWS = 10
 local REFRESH = 60
@@ -20,12 +22,21 @@ if game.GameId ~= 0 then
 	store = if ok then result else nil
 end
 
+-- Yields. Nil in a Studio without API access, which would answer every request with a red error. ProfileStore asks
+-- once at the start, so it knows.
+local function open(): OrderedDataStore?
+	while ProfileStore.DataStoreState == "NotReady" do
+		task.wait()
+	end
+	return if ProfileStore.DataStoreState == "Access" then store else nil
+end
+
 -- Yields.
 function Leaderboard.submit(player: Player, rebirths: number)
-	if store and rebirths > 0 then
-		local board, key = store, tostring(player.UserId)
+	local board = open()
+	if board and rebirths > 0 then
 		pcall(function()
-			board:SetAsync(key, rebirths)
+			board:SetAsync(tostring(player.UserId), rebirths)
 		end)
 	end
 end
@@ -88,8 +99,9 @@ function Leaderboard.start(board: BasePart, here: () -> { Row })
 	task.spawn(function()
 		while true do
 			local rows: { Row }? = nil
-			if store then
-				local ok, result = pcall(fetch, store)
+			local online = open()
+			if online then
+				local ok, result = pcall(fetch, online)
 				rows = if ok then result else nil -- keep showing the last good list
 			else
 				rows = here()
@@ -104,7 +116,7 @@ function Leaderboard.start(board: BasePart, here: () -> { Row })
 					line.score.Text = if row then tostring(row.rebirths) else ""
 				end
 			end
-			task.wait(if store then REFRESH else 2)
+			task.wait(if online then REFRESH else 2)
 		end
 	end)
 end

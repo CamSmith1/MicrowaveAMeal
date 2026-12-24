@@ -8,6 +8,7 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage.Shared
 local Config = require(Shared.Config)
 local Format = require(Shared.Format)
+local Cutscene = require(script.Parent.Cutscene)
 local Images = require(script.Parent.Images)
 local Hud = require(script.Parent.Hud)
 local Sounds = require(script.Parent.Sounds)
@@ -177,13 +178,12 @@ do
 	end
 	Ui.left({ Position = UDim2.fromOffset(24, 376), Size = UDim2.new(1, -48, 0, 20), TextColor3 = Ui.SOFT, Text = "Your chances with a finished dinner", Parent = frame })
 	local chances = {}
-	for i = 1, 6 do
+	for i = 1, #Config.Rolls - 2 do
 		local roll = Config.Rolls[i + 2]
-		local cell = make("Frame", { Position = UDim2.fromOffset(22 + (i - 1) * 100, 404), Size = UDim2.fromOffset(94, 130), BackgroundColor3 = Color3.fromRGB(44, 24, 20), Parent = frame }, { Ui.round(14), Ui.border(3, roll.color) })
-		text({ Position = UDim2.fromOffset(6, 10), Size = UDim2.new(1, -12, 0, 22), TextColor3 = roll.color, Text = roll.name, Parent = cell })
-		text({ Position = UDim2.fromOffset(6, 36), Size = UDim2.new(1, -12, 0, 16), TextColor3 = Ui.SAND, Text = "1 in " .. Format.number(roll.odds), Parent = cell })
-		chances[i] = text({ Position = UDim2.fromOffset(6, 60), Size = UDim2.new(1, -12, 0, 30), TextColor3 = Ui.WHITE, Text = "", Parent = cell })
-		text({ Position = UDim2.fromOffset(6, 98), Size = UDim2.new(1, -12, 0, 20), TextColor3 = roll.color, Text = Format.times(roll.mult) .. " Tips", Parent = cell })
+		local cell = make("Frame", { Position = UDim2.fromOffset(22 + (i - 1) % 5 * 120, 402 + (i - 1) // 5 * 70), Size = UDim2.fromOffset(114, 64), BackgroundColor3 = Color3.fromRGB(44, 24, 20), Parent = frame }, { Ui.round(12), Ui.border(3, roll.color) })
+		text({ Position = UDim2.fromOffset(6, 5), Size = UDim2.new(1, -12, 0, 17), TextColor3 = roll.color, Text = roll.name, Parent = cell })
+		chances[i] = text({ Position = UDim2.fromOffset(6, 22), Size = UDim2.new(1, -12, 0, 22), TextColor3 = Ui.WHITE, Text = "", Parent = cell })
+		text({ Position = UDim2.fromOffset(6, 46), Size = UDim2.new(1, -12, 0, 13), TextColor3 = Ui.SAND, Text = string.format("1 in %s  |  %s", Format.number(roll.odds), Format.times(roll.mult)), Parent = cell })
 	end
 	local refresh = refreshRows(rows)
 	refreshers.Luck = function()
@@ -193,7 +193,7 @@ do
 			local luck = Config.dinnerLuck(save, Config.levelCap(save.Rebirths))
 			summary.Text = string.format("A dinner gets luckier as it cooks. Yours rolls with luck %s when it is done.", Format.times(luck))
 			for i, chance in chances do
-				chance.Text = string.format("%.2g%%", math.min(100, luck / Config.Rolls[i + 2].odds * 100)):gsub("1e%+02", "100")
+				chance.Text = Format.chance(math.min(1, luck / Config.Rolls[i + 2].odds))
 			end
 		end
 	end
@@ -521,7 +521,26 @@ function Panels.openSpin(kind: string)
 	show("Spin")
 end
 
+-- A good one gets its cutscene before it turns up in the menu.
 function Panels.result(kind: string, keys: { string })
+	local best, top = "", 0
+	for _, key in keys do
+		local _, rarity = Config.parseItem(key)
+		if rarity and rarity > top then
+			best, top = key, rarity
+		end
+	end
+	local hurried = #keys > 1 or autoSpin
+	local scene = top >= Config.SPIN_SCENE + (if hurried then 1 else 0)
+	-- The save with this spin in it arrives after the result, so the book still shows what was known before.
+	local isNew = kind == "Buddy" and data ~= nil and not data.Found[top .. "-1"]
+	-- After a quick second click, its result waits for the cutscene of the first.
+	while Cutscene.isPlaying() do
+		task.wait()
+	end
+	if scene then
+		Cutscene.spin(kind, best, isNew)
+	end
 	showResult(kind, keys)
 end
 
@@ -561,7 +580,7 @@ local AUTO_SPIN_EVERY = 0.6
 local lastTips, lastAuto = -1, 0
 function Panels.update()
 	local save = data
-	if autoSpin and os.clock() - lastAuto >= AUTO_SPIN_EVERY then
+	if autoSpin and not Cutscene.isPlaying() and os.clock() - lastAuto >= AUTO_SPIN_EVERY then
 		lastAuto = os.clock()
 		if not spinNow() then
 			autoSpin = false
